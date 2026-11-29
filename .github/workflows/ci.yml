@@ -142,7 +142,7 @@ jobs:
           uv run alembic upgrade head
 
   experiment-worker-postgres:
-    name: Worker queues on isolated PostgreSQL
+    name: Workers on isolated PostgreSQL
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -182,8 +182,9 @@ jobs:
       - name: Apply migrations to isolated database
         run: uv run alembic upgrade head
 
-      - name: Test concurrent claims and lease recovery
+      - name: Test worker concurrency and recovery
         run: >-
           uv run pytest
           tests/test_experiment_worker_postgres.py
           tests/test_notification_worker_postgres.py
+          tests/test_telemetry_health_postgres.py

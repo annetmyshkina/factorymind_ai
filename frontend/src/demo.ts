@@ -11,6 +11,13 @@ export const demoData: DashboardData = {
     { id: 4, code: "CNV-12", name: "Конвейер подачи", equipment_type: "Ленточный конвейер", location: "Склад · Зона приёмки", is_active: true },
     { id: 5, code: "CHL-02", name: "Чиллер №2", equipment_type: "Промышленный чиллер", location: "Цех 01 · Холодильная", is_active: false },
   ],
+  telemetryHealth: [
+    { equipment_id: 1, equipment_code: "CMP-01", status: "online", stale_after_seconds: 600, monitoring_started_at: minutesAgo(720), last_telemetry_at: minutesAgo(1), stale_since: null, active_outage_id: null },
+    { equipment_id: 2, equipment_code: "PMP-07", status: "online", stale_after_seconds: 600, monitoring_started_at: minutesAgo(720), last_telemetry_at: minutesAgo(3), stale_since: null, active_outage_id: null },
+    { equipment_id: 3, equipment_code: "FAN-03", status: "stale", stale_after_seconds: 300, monitoring_started_at: minutesAgo(720), last_telemetry_at: minutesAgo(16), stale_since: minutesAgo(11), active_outage_id: 3 },
+    { equipment_id: 4, equipment_code: "CNV-12", status: "never_seen", stale_after_seconds: 600, monitoring_started_at: minutesAgo(4), last_telemetry_at: null, stale_since: null, active_outage_id: null },
+    { equipment_id: 5, equipment_code: "CHL-02", status: "not_monitored", stale_after_seconds: null, monitoring_started_at: null, last_telemetry_at: null, stale_since: null, active_outage_id: null },
+  ],
   incidents: [
     { id: 148, equipment_id: 1, equipment_code: "CMP-01", title: "Высокая температура нагнетания", description: "Температура выше порога в течение 7 минут", status: "in_progress", severity: "critical", assigned_to: "А. Волков", created_at: minutesAgo(38), updated_at: minutesAgo(5), resolved_at: null },
     { id: 147, equipment_id: 2, equipment_code: "PMP-07", title: "Рост вибрации подшипника", description: "СКЗ виброскорости приблизилось к аварийному порогу", status: "open", severity: "high", assigned_to: null, created_at: minutesAgo(72), updated_at: minutesAgo(72), resolved_at: null },
@@ -24,10 +31,10 @@ export const demoData: DashboardData = {
     { id: 12, title: "Технологический регламент линии B", document_type: "process_regulation", description: "Рабочие диапазоны оборудования участка", language: "ru", source_name: "process-office", created_at: minutesAgo(82_000) },
   ],
   telemetry: {
-    1: Array.from({ length: 12 }, (_, index) => ({ id: 100 + index, equipment_id: 1, measured_at: minutesAgo((11 - index) * 5), temperature_c: 72 + index * 0.95 + Math.sin(index) * 1.4, vibration_mm_s: 2.2 + index * 0.08, compressor_running: true })),
-    2: [{ id: 201, equipment_id: 2, measured_at: minutesAgo(3), temperature_c: 54.2, vibration_mm_s: 6.8, compressor_running: true }],
-    3: [{ id: 301, equipment_id: 3, measured_at: minutesAgo(6), temperature_c: 42.7, vibration_mm_s: 3.1, compressor_running: true }],
-    4: [{ id: 401, equipment_id: 4, measured_at: minutesAgo(2), temperature_c: 38.4, vibration_mm_s: 1.8, compressor_running: true }],
+    1: Array.from({ length: 12 }, (_, index) => ({ id: 100 + index, equipment_id: 1, measured_at: minutesAgo((11 - index) * 5), received_at: minutesAgo((11 - index) * 5), temperature_c: 72 + index * 0.95 + Math.sin(index) * 1.4, vibration_mm_s: 2.2 + index * 0.08, compressor_running: true })),
+    2: [{ id: 201, equipment_id: 2, measured_at: minutesAgo(3), received_at: minutesAgo(3), temperature_c: 54.2, vibration_mm_s: 6.8, compressor_running: true }],
+    3: [{ id: 301, equipment_id: 3, measured_at: minutesAgo(16), received_at: minutesAgo(16), temperature_c: 42.7, vibration_mm_s: 3.1, compressor_running: true }],
+    4: [],
   },
   quality: {
     metrics_version: "incident-operational-v1",

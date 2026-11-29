@@ -16,6 +16,7 @@ from app.observability.metrics import (
     observe_incident_created,
     observe_mqtt_message,
 )
+from app.telemetry.health import record_telemetry_recovery
 from app.telemetry.models import EquipmentTelemetry, ProcessedMQTTEvent
 from app.telemetry.mqtt.schemas import MQTTTelemetryMessage
 
@@ -89,6 +90,7 @@ def handle_message(
     db.add(telemetry)
     db.add(ProcessedMQTTEvent(event_id=message.event_id))
     db.flush()
+    record_telemetry_recovery(db, telemetry)
     for deviation in evaluate_telemetry(db, telemetry):
         ensure_incident_for_deviation(db, deviation)
     try:

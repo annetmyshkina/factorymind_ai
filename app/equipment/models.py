@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -9,6 +9,15 @@ from app.core.types import UTCDateTime
 
 class Equipment(Base):
     __tablename__ = "equipment"
+    __table_args__ = (
+        CheckConstraint(
+            "(telemetry_stale_after_seconds IS NULL "
+            "AND telemetry_monitoring_started_at IS NULL) OR "
+            "(telemetry_stale_after_seconds >= 10 "
+            "AND telemetry_monitoring_started_at IS NOT NULL)",
+            name="ck_equipment_telemetry_health_policy",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(50), unique=True)
@@ -19,6 +28,14 @@ class Equipment(Base):
         nullable=False,
         default=True,
         server_default=text("true"),
+    )
+    telemetry_stale_after_seconds: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+    telemetry_monitoring_started_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(),
+        nullable=True,
     )
 
 

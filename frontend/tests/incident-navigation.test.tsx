@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../src/App";
-import { createEquipmentApiKey, loadCurrentUser, loadDashboard, loadEquipmentApiKeys, loadIncidentWorkspace, login, revokeEquipmentApiKey, updateIncident } from "../src/api";
+import { createEquipmentApiKey, loadCurrentUser, loadDashboard, loadEquipmentApiKeys, loadIncidentWorkspace, login, revokeEquipmentApiKey, updateIncident, updateTelemetryHealthPolicy } from "../src/api";
 import { demoData } from "../src/demo";
 import type { CreatedEquipmentApiKey, CurrentUser, DashboardData, EquipmentApiKey, Incident, IncidentWorkspace } from "../src/types";
 
@@ -16,6 +16,7 @@ vi.mock("../src/api", async (importOriginal) => ({
   revokeEquipmentApiKey: vi.fn(),
   loadIncidentWorkspace: vi.fn(),
   updateIncident: vi.fn(),
+  updateTelemetryHealthPolicy: vi.fn(),
 }));
 
 let data: DashboardData;
@@ -54,6 +55,11 @@ beforeEach(() => {
   vi.mocked(login).mockResolvedValue(currentUser);
   vi.mocked(loadDashboard).mockImplementation(async () => ({ data: structuredClone(data), mode: "live" }));
   vi.mocked(loadEquipmentApiKeys).mockResolvedValue([existingApiKey]);
+  vi.mocked(updateTelemetryHealthPolicy).mockImplementation(async (equipmentId, payload) => ({
+    ...data.telemetryHealth.find((item) => item.equipment_id === equipmentId)!,
+    stale_after_seconds: payload.stale_after_seconds,
+    status: payload.enabled ? "online" : "not_monitored",
+  }));
   vi.mocked(loadIncidentWorkspace).mockImplementation(async (id): Promise<IncidentWorkspace> => ({
     detail: { ...data.incidents.find((item) => item.id === id)!, deviation_ids: [], events: [] },
     deviations: [], analyses: [], resolution: null,
@@ -214,5 +220,24 @@ describe("Машинные ключи оборудования", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: /Оборудование/ }));
 
     expect(screen.queryByRole("button", { name: "Ключи" })).toBeNull();
+  });
+});
+
+describe("Контроль доставки телеметрии", () => {
+  it("позволяет администратору изменить допустимый интервал", async () => {
+    render(<App />);
+
+    await screen.findByText("Данные в реальном времени");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: /Оборудование/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Контроль" })[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "CMP-01 · телеметрия" });
+    fireEvent.change(within(dialog).getByLabelText("Допустимый интервал, секунд"), { target: { value: "120" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(updateTelemetryHealthPolicy).toHaveBeenCalledWith(1, {
+      enabled: true,
+      stale_after_seconds: 120,
+    }));
   });
 });

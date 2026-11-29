@@ -19,6 +19,7 @@ from app.notifications.service import (
 )
 from app.observability.metrics import observe_incident_created
 from app.telemetry.dependencies import authorize_telemetry_write
+from app.telemetry.health import record_telemetry_recovery
 from app.telemetry.models import EquipmentTelemetry
 from app.telemetry.schemas import (
     TelemetryCreate,
@@ -66,6 +67,7 @@ def create_telemetry(
         )
         db.add(telemetry)
         db.flush()
+        record_telemetry_recovery(db, telemetry)
 
         deviations = evaluate_telemetry(db, telemetry)
         for deviation in deviations:

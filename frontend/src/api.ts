@@ -1,5 +1,5 @@
 import { demoData } from "./demo";
-import type { AnalysisFeedback, CreatedEquipmentApiKey, CurrentUser, DashboardData, DataMode, Deviation, Equipment, EquipmentApiKey, FeedbackRating, Incident, IncidentAnalysis, IncidentDetail, IncidentResolution, IncidentStatus, IncidentWorkspace, KnowledgeDocument, OperationalReport, Telemetry } from "./types";
+import type { AnalysisFeedback, CreatedEquipmentApiKey, CurrentUser, DashboardData, DataMode, Deviation, Equipment, EquipmentApiKey, FeedbackRating, Incident, IncidentAnalysis, IncidentDetail, IncidentResolution, IncidentStatus, IncidentWorkspace, KnowledgeDocument, OperationalReport, Telemetry, TelemetryHealth } from "./types";
 
 const STORAGE_KEY = "factorymind-api-base";
 const TOKEN_KEY = "factorymind-access-token";
@@ -101,6 +101,16 @@ export function revokeEquipmentApiKey(equipmentId: number, keyId: number): Promi
   });
 }
 
+export function updateTelemetryHealthPolicy(
+  equipmentId: number,
+  payload: { enabled: boolean; stale_after_seconds: number | null },
+): Promise<TelemetryHealth> {
+  return apiRequest(`/equipment/${equipmentId}/telemetry-health-policy`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
 function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return apiRequest<T>(path, { signal });
 }
@@ -108,8 +118,9 @@ function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 export async function loadDashboard(signal?: AbortSignal): Promise<{ data: DashboardData; mode: DataMode; error?: string }> {
   try {
     await get<{ status: string }>("/health", signal);
-    const [equipment, incidents, documents, quality] = await Promise.all([
+    const [equipment, telemetryHealth, incidents, documents, quality] = await Promise.all([
       get<Equipment[]>("/equipment", signal),
+      get<TelemetryHealth[]>("/equipment/telemetry-health", signal),
       get<Incident[]>("/incidents", signal),
       get<KnowledgeDocument[]>("/knowledge/documents", signal),
       get<OperationalReport>("/evaluations/operational/incident-analyses", signal),
@@ -124,7 +135,7 @@ export async function loadDashboard(signal?: AbortSignal): Promise<{ data: Dashb
       }),
     );
     return {
-      data: { equipment, incidents, documents, quality, telemetry: Object.fromEntries(telemetryEntries) },
+      data: { equipment, telemetryHealth, incidents, documents, quality, telemetry: Object.fromEntries(telemetryEntries) },
       mode: "live",
     };
   } catch (error) {

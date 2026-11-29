@@ -31,9 +31,23 @@ export interface Telemetry {
   id: number;
   equipment_id: number;
   measured_at: string;
+  received_at: string;
   temperature_c: number;
   vibration_mm_s: number;
   compressor_running: boolean | null;
+}
+
+export type TelemetryHealthStatus = "not_monitored" | "never_seen" | "online" | "stale";
+
+export interface TelemetryHealth {
+  equipment_id: number;
+  equipment_code: string;
+  status: TelemetryHealthStatus;
+  stale_after_seconds: number | null;
+  monitoring_started_at: string | null;
+  last_telemetry_at: string | null;
+  stale_since: string | null;
+  active_outage_id: number | null;
 }
 
 export type IncidentSeverity = "low" | "medium" | "high" | "critical";
@@ -202,6 +216,7 @@ export interface OperationalReport {
 
 export interface DashboardData {
   equipment: Equipment[];
+  telemetryHealth: TelemetryHealth[];
   incidents: Incident[];
   documents: KnowledgeDocument[];
   telemetry: Record<number, Telemetry[]>;

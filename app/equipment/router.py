@@ -11,6 +11,7 @@ from app.equipment.schemas import (
     EquipmentResponse,
     EquipmentUpdate,
 )
+from app.telemetry.health import synchronize_equipment_activity
 
 router = APIRouter(
     prefix="/equipment",
@@ -97,8 +98,15 @@ def update_equipment(
 
     update_data = equipment_data.model_dump(exclude_unset=True)
 
+    activity_changed = (
+        "is_active" in update_data and update_data["is_active"] != equipment.is_active
+    )
+
     for field, value in update_data.items():
         setattr(equipment, field, value)
+
+    if activity_changed:
+        synchronize_equipment_activity(db, equipment)
 
     db.commit()
     db.refresh(equipment)

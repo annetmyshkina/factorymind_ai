@@ -53,6 +53,7 @@ class TelemetryResponse(BaseModel):
     id: int
     equipment_id: int
     measured_at: AwareDatetime
+    received_at: AwareDatetime
 
     temperature_c: float
     vibration_mm_s: float

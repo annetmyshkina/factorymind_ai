@@ -27,14 +27,17 @@ trap 'exit 143' TERM
 
 echo "Frontend: http://127.0.0.1:5173/"
 echo "Backend:  http://127.0.0.1:8000/docs"
-echo "Ctrl+C остановит оба сервера. PostgreSQL и MQTT должны быть запущены отдельно."
+echo "Контроль телеметрии: worker запущен"
+echo "Ctrl+C остановит серверы и worker. PostgreSQL и MQTT запускаются отдельно."
 
 setsid uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 &
 pids+=("$!")
 setsid npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort &
 pids+=("$!")
+setsid uv run python -m app.telemetry.health_worker &
+pids+=("$!")
 
-# Ошибка любого сервера не должна оставлять второй работающим в фоне.
+# Ошибка любого процесса не должна оставлять остальные работающими в фоне.
 status=0
 wait -n "${pids[@]}" || status=$?
 exit "$status"

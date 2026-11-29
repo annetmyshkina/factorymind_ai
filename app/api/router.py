@@ -12,6 +12,7 @@ from app.incidents.router import router as incidents_router
 from app.knowledge.router import router as knowledge_router
 from app.monitoring.router import router as monitoring_router
 from app.observability.router import router as observability_router
+from app.telemetry.health_router import router as telemetry_health_router
 from app.telemetry.router import router as telemetry_router
 
 api_router = APIRouter()
@@ -19,6 +20,7 @@ api_router = APIRouter()
 api_router.include_router(health_router)
 api_router.include_router(observability_router)
 api_router.include_router(auth_router)
+api_router.include_router(telemetry_health_router)
 api_router.include_router(equipment_router)
 api_router.include_router(equipment_api_key_router)
 api_router.include_router(telemetry_router)
