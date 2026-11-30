@@ -4,6 +4,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.crm.service import enqueue_critical_state, request_task_completion
 from app.incidents.models import (
     Incident,
     IncidentDeviation,
@@ -71,6 +72,7 @@ def add_incident(
     )
     db.add(event)
     db.flush()
+    enqueue_critical_state(db, incident=incident, event=event)
     if source == "automatic":
         enqueue_created_incident(db, incident=incident, event=event)
     return incident
@@ -150,7 +152,40 @@ def change_status(
     db.add(event)
     db.flush()
     enqueue_final_status(db, incident=incident, event=event)
+    if new_status in {"resolved", "closed"}:
+        request_task_completion(db, incident=incident, event=event)
+    elif old_status in {"resolved", "closed"}:
+        enqueue_critical_state(db, incident=incident, event=event)
 
+    return incident
+
+
+def change_severity(
+    db: Session,
+    incident: Incident,
+    new_severity: str,
+    actor: str | None = None,
+) -> Incident:
+    """Меняет severity, пишет аудит и синхронизирует critical CRM-задачи."""
+    old_severity = incident.severity
+    if old_severity == new_severity:
+        return incident
+    incident.severity = new_severity
+    event = IncidentEvent(
+        incident_id=incident.id,
+        event_type="severity_changed",
+        payload={
+            "from": old_severity,
+            "to": new_severity,
+            "actor": actor or "system",
+        },
+    )
+    db.add(event)
+    db.flush()
+    if old_severity == "critical":
+        request_task_completion(db, incident=incident, event=event)
+    elif new_severity == "critical":
+        enqueue_critical_state(db, incident=incident, event=event)
     return incident
 
 

@@ -110,6 +110,33 @@ NOTIFICATION_WORKER_ITERATION_ERRORS = Counter(
 
 NOTIFICATION_STATUSES = ("pending", "running", "sent", "failed")
 
+CRM_TASK_DELIVERIES = Counter(
+    "factorymind_crm_task_deliveries_total",
+    "Результаты создания и завершения задач во внешних CRM.",
+    ("provider", "action", "outcome"),
+)
+CRM_LEASE_RECOVERIES = Counter(
+    "factorymind_crm_lease_recoveries_total",
+    "Количество восстановленных lease CRM worker-а.",
+    ("outcome",),
+)
+CRM_QUEUE_ITEMS = Gauge(
+    "factorymind_crm_queue_items",
+    "Текущее количество CRM-синхронизаций по провайдеру и статусу.",
+    ("provider", "status"),
+)
+CRM_WORKER_UP = Gauge(
+    "factorymind_crm_worker_up",
+    "Состояние CRM worker-а: 1 — работает, 0 — остановлен.",
+)
+CRM_WORKER_ITERATION_ERRORS = Counter(
+    "factorymind_crm_worker_iteration_errors_total",
+    "Количество необработанных ошибок итерации CRM worker-а.",
+)
+
+CRM_PROVIDERS = ("bitrix24", "amocrm")
+CRM_SYNC_STATUSES = ("pending", "running", "active", "completed", "failed")
+
 
 def observe_http_request(
     *,
@@ -168,3 +195,12 @@ def set_notification_queue_counts(counts: Mapping[str, int]) -> None:
     """Обновляет gauge notification outbox по всем допустимым статусам."""
     for status in NOTIFICATION_STATUSES:
         NOTIFICATION_QUEUE_ITEMS.labels(status=status).set(counts.get(status, 0))
+
+
+def set_crm_queue_counts(counts: Mapping[tuple[str, str], int]) -> None:
+    """Обновляет gauge CRM-очереди для обеих платформ и всех статусов."""
+    for provider in CRM_PROVIDERS:
+        for status in CRM_SYNC_STATUSES:
+            CRM_QUEUE_ITEMS.labels(provider=provider, status=status).set(
+                counts.get((provider, status), 0),
+            )

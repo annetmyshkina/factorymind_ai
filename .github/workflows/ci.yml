@@ -188,3 +188,4 @@ jobs:
           tests/test_experiment_worker_postgres.py
           tests/test_notification_worker_postgres.py
           tests/test_telemetry_health_postgres.py
+          tests/test_crm_worker_postgres.py

@@ -19,6 +19,7 @@ FactoryMind AI — платформа мониторинга промышлен�
 - обратная связь инженера и поиск подтверждённых решений похожих инцидентов;
 - эксперименты с LLM, журнал вызовов и Evaluation Engine;
 - PostgreSQL-очереди для экспериментов и Telegram-уведомлений;
+- задачи критических инцидентов одновременно в Bitrix24 и amoCRM;
 - JWT-роли пользователей и отдельные API-ключи HTTP-датчиков;
 - метрики Prometheus и dashboard Grafana.
 
@@ -108,6 +109,33 @@ Worker фиксирует разрывы в PostgreSQL; новое HTTP- или 
 активный разрыв. Для локальной демонстрации API, frontend и этот worker должны быть
 запущены одновременно.
 
+## CRM-задачи
+
+Критические инциденты могут создавать независимые задачи одновременно в Bitrix24
+и amoCRM. При устранении инцидента задачи автоматически завершаются. Подключения
+по умолчанию отключены; для локальной настройки заполните нужные значения `.env`:
+
+```env
+BITRIX24_ENABLED=true
+BITRIX24_WEBHOOK_URL=https://portal.bitrix24.ru/rest/user/webhook
+BITRIX24_RESPONSIBLE_ID=123
+
+AMOCRM_ENABLED=true
+AMOCRM_BASE_URL=https://account.amocrm.ru
+AMOCRM_ACCESS_TOKEN=долгосрочный_токен
+# AMOCRM_RESPONSIBLE_USER_ID=123
+```
+
+После настройки примените миграции и запустите worker:
+
+```bash
+make db-upgrade
+make crm-worker
+```
+
+Webhook и токен являются секретами: не добавляйте рабочие значения в Git и не
+передавайте их в URL интерфейса, логи или сообщения об ошибках.
+
 ## Основные команды
 
 ```bash
@@ -116,6 +144,7 @@ make run                  # только FastAPI
 make worker               # worker экспериментов
 make notification-worker  # worker Telegram-уведомлений
 make telemetry-health-worker # контроль отсутствия телеметрии
+make crm-worker            # задачи Bitrix24 и amoCRM
 
 make db-upgrade           # применить миграции
 make db-check             # текущая ревизия БД

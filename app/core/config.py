@@ -63,6 +63,24 @@ class Settings(BaseSettings):
     notification_worker_metrics_host: str = "127.0.0.1"
     notification_worker_metrics_port: int = Field(default=9102, ge=1, le=65535)
 
+    bitrix24_enabled: bool = False
+    bitrix24_webhook_url: SecretStr | None = None
+    bitrix24_responsible_id: int | None = Field(default=None, gt=0)
+
+    amocrm_enabled: bool = False
+    amocrm_base_url: str | None = None
+    amocrm_access_token: SecretStr | None = None
+    amocrm_responsible_user_id: int | None = Field(default=None, gt=0)
+
+    crm_task_deadline_minutes: int = Field(default=60, gt=0, le=10080)
+    crm_timeout_seconds: float = Field(default=10.0, gt=0)
+    crm_worker_lease_seconds: int = Field(default=30, gt=0)
+    crm_worker_poll_seconds: float = Field(default=1.0, gt=0)
+    crm_max_attempts: int = Field(default=3, gt=0)
+    crm_retry_base_seconds: int = Field(default=5, gt=0)
+    crm_worker_metrics_host: str = "127.0.0.1"
+    crm_worker_metrics_port: int = Field(default=9103, ge=1, le=65535)
+
     @model_validator(mode="after")
     def lease_covers_llm_timeout(self) -> "Settings":
         if len(self.auth_jwt_secret.get_secret_value()) < 32:
@@ -97,6 +115,35 @@ class Settings(BaseSettings):
             raise ValueError(
                 "NOTIFICATION_WORKER_LEASE_SECONDS должен быть больше "
                 "TELEGRAM_TIMEOUT_SECONDS",
+            )
+        bitrix_url = (
+            self.bitrix24_webhook_url.get_secret_value().strip()
+            if self.bitrix24_webhook_url is not None
+            else ""
+        )
+        if self.bitrix24_enabled and (
+            not bitrix_url or self.bitrix24_responsible_id is None
+        ):
+            raise ValueError(
+                "Для Bitrix24 нужны BITRIX24_WEBHOOK_URL и BITRIX24_RESPONSIBLE_ID",
+            )
+        if self.bitrix24_enabled and not bitrix_url.startswith("https://"):
+            raise ValueError("BITRIX24_WEBHOOK_URL должен использовать HTTPS")
+        amo_url = self.amocrm_base_url.strip() if self.amocrm_base_url else ""
+        amo_token = (
+            self.amocrm_access_token.get_secret_value().strip()
+            if self.amocrm_access_token is not None
+            else ""
+        )
+        if self.amocrm_enabled and (not amo_url or not amo_token):
+            raise ValueError(
+                "Для amoCRM нужны AMOCRM_BASE_URL и AMOCRM_ACCESS_TOKEN",
+            )
+        if self.amocrm_enabled and not amo_url.startswith("https://"):
+            raise ValueError("AMOCRM_BASE_URL должен использовать HTTPS")
+        if self.crm_worker_lease_seconds <= self.crm_timeout_seconds:
+            raise ValueError(
+                "CRM_WORKER_LEASE_SECONDS должен быть больше CRM_TIMEOUT_SECONDS",
             )
         return self
 

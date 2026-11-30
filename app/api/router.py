@@ -3,6 +3,8 @@ from fastapi import APIRouter
 from app.ai.router import router as ai_router
 from app.api.health import router as health_router
 from app.auth.router import router as auth_router
+from app.crm.router import connections_router as crm_connections_router
+from app.crm.router import tasks_router as crm_tasks_router
 from app.equipment.api_key_router import router as equipment_api_key_router
 from app.equipment.router import router as equipment_router
 from app.evaluation.router import router as evaluation_router
@@ -20,6 +22,8 @@ api_router = APIRouter()
 api_router.include_router(health_router)
 api_router.include_router(observability_router)
 api_router.include_router(auth_router)
+api_router.include_router(crm_connections_router)
+api_router.include_router(crm_tasks_router)
 api_router.include_router(telemetry_health_router)
 api_router.include_router(equipment_router)
 api_router.include_router(equipment_api_key_router)

@@ -48,6 +48,7 @@ from app.incidents.service import (
     DeviationNotFoundError,
     InvalidTransitionError,
     assign,
+    change_severity,
     change_status,
     create_incident,
     link_deviation,
@@ -225,7 +226,12 @@ def update_incident(
                 )
 
         if payload.severity is not None:
-            incident.severity = payload.severity
+            change_severity(
+                db,
+                incident,
+                payload.severity,
+                actor=current_user.username,
+            )
 
         if "description" in payload.model_fields_set:
             incident.description = payload.description

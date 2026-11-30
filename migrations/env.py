@@ -5,6 +5,7 @@ from alembic import context
 from app.ai import models as ai_models  # noqa: F401
 from app.auth import models as auth_models  # noqa: F401
 from app.core.database import Base, engine
+from app.crm import models as crm_models  # noqa: F401
 from app.equipment import models as equipment_models  # noqa: F401
 from app.incidents import models as incidents_models  # noqa: F401
 from app.knowledge import models as knowledge_models  # noqa: F401

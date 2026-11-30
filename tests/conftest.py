@@ -16,6 +16,7 @@ from app.auth import models as auth_models  # noqa: F401
 from app.auth.models import User, UserRole
 from app.auth.security import create_access_token, hash_password
 from app.core.database import Base, get_db
+from app.crm import models as crm_models  # noqa: F401
 from app.equipment import models as equipment_models  # noqa: F401
 from app.knowledge import models as knowledge_models  # noqa: F401
 from app.main import app
