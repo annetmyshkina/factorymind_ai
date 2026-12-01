@@ -154,3 +154,19 @@ def test_create_equipment_409_when_code_exists(
     assert response.json() == {
         "detail": "Оборудование с таким кодом уже существует",
     }
+
+
+def test_create_equipment_rejects_blank_and_unknown_fields(
+    client: TestClient,
+) -> None:
+    blank = client.post(
+        "/equipment",
+        json={**EQUIPMENT_DATA, "code": "   "},
+    )
+    unknown = client.post(
+        "/equipment",
+        json={**EQUIPMENT_DATA, "unexpected": "value"},
+    )
+
+    assert blank.status_code == 422
+    assert unknown.status_code == 422

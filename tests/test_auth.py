@@ -118,8 +118,11 @@ def test_protected_api_rejects_missing_and_invalid_tokens(
     assert missing.headers["www-authenticate"] == "Bearer"
 
 
-def test_health_remains_public(unauthenticated_client: TestClient) -> None:
+def test_service_health_endpoints_remain_public(
+    unauthenticated_client: TestClient,
+) -> None:
     assert unauthenticated_client.get("/health").status_code == 200
+    assert unauthenticated_client.get("/ready").status_code == 200
 
 
 def test_deactivated_user_loses_access_before_token_expiry(

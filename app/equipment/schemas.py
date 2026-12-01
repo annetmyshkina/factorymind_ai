@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class EquipmentCreate(BaseModel):
     """Данные для создания оборудования."""
 
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     code: str = Field(min_length=1, max_length=50)
     name: str = Field(min_length=1, max_length=100)
     equipment_type: str = Field(min_length=1, max_length=100)

@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Окружение задаётся явно: приложение не должно неявно включать development.
+  ENVIRONMENT: test
+
 jobs:
   checks:
     name: Lint and tests
