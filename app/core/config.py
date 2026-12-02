@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     mqtt_host: str = "127.0.0.1"
     mqtt_port: int = 1883
     mqtt_telemetry_topic: str = "factorymind/equipment/+/telemetry"
+    mqtt_subscriber_password: SecretStr
+    mqtt_max_messages_per_second: int = Field(default=100, gt=0, le=10_000)
     telemetry_health_worker_poll_seconds: float = Field(default=5.0, gt=0)
 
     ollama_base_url: str = "http://127.0.0.1:11434"

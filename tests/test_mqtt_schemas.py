@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.equipment.models import Equipment
 from app.telemetry.models import EquipmentTelemetry, ProcessedMQTTEvent
-from app.telemetry.mqtt.handler import handle_message
+from app.telemetry.mqtt.handler import MAX_MQTT_PAYLOAD_BYTES, handle_message
 from app.telemetry.mqtt.schemas import MQTTTelemetryMessage
 
 NUMERIC_METRICS = (
@@ -67,6 +67,21 @@ def test_invalid_mqtt_message_is_not_persisted(db_session: Session) -> None:
         db_session,
         json.dumps(_payload(temperature_c="NaN")).encode(),
     )
+
+    telemetry_count = db_session.scalar(
+        select(func.count()).select_from(EquipmentTelemetry),
+    )
+    processed_count = db_session.scalar(
+        select(func.count()).select_from(ProcessedMQTTEvent),
+    )
+    assert telemetry_count == 0
+    assert processed_count == 0
+
+
+def test_oversized_mqtt_message_is_not_parsed_or_persisted(
+    db_session: Session,
+) -> None:
+    handle_message(db_session, b"x" * (MAX_MQTT_PAYLOAD_BYTES + 1))
 
     telemetry_count = db_session.scalar(
         select(func.count()).select_from(EquipmentTelemetry),

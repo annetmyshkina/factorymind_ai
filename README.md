@@ -36,7 +36,7 @@ Compose. Тесты и качество: pytest, Ruff, uv.
 Требуются Docker, Python 3.12, uv, Node.js и npm.
 
 ```bash
-cp .env.example .env          # задайте POSTGRES_PASSWORD
+cp .env.example .env          # задайте пароли PostgreSQL и MQTT
 docker compose up -d db mosquitto
 uv sync --all-groups
 uv run alembic upgrade head
@@ -55,47 +55,13 @@ make dev
 `make telemetry-health-worker`. PostgreSQL, Mosquitto и миграции подготавливаются
 отдельно командами выше.
 
-`ENVIRONMENT` — обязательная настройка; в локальном `.env.example` она явно задана
-как `development`. В development при первом старте создаётся администратор
-`admin` / `admin`. Эти данные предназначены только для локальной разработки.
-Перед внешним развёртыванием
+В development при первом старте создаётся администратор `admin` / `admin`. Эти
+данные предназначены только для локальной разработки. Перед внешним развёртыванием
 замените `AUTH_JWT_SECRET`, создайте рабочие учётные записи и установите
 `AUTH_BOOTSTRAP_ENABLED=false`.
 
 Production-сборка frontend создаётся командой `make frontend-build` и раздаётся
 FastAPI по адресу <http://127.0.0.1:8000/ui/>.
-
-## Аутентификация
-
-Все доменные endpoints требуют JWT, кроме `/health`, `/ready` и `/metrics`.
-`/health` проверяет живость процесса, `/ready` дополнительно проверяет доступ к
-PostgreSQL. Доступ к остальным endpoints зависит от роли:
-
-- `viewer` — просмотр;
-- `operator` — обработка инцидентов и запись HTTP-телеметрии;
-- `engineer` — возможности оператора, AI-анализ, feedback, подтверждение решений
-  и приём документации;
-- `admin` — полный доступ и управление пользователями и конфигурацией.
-
-Получить токен без frontend:
-
-```bash
-TOKEN=$(curl -fsS -X POST http://127.0.0.1:8000/auth/token \
-  -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode 'username=admin' \
-  --data-urlencode 'password=admin' | python -c \
-  'import json,sys; print(json.load(sys.stdin)["access_token"])')
-
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/equipment
-```
-
-HTTP-датчик может отправлять телеметрию по отдельному `X-API-Key`, привязанному к
-оборудованию. Ключ выпускает администратор через
-`POST /equipment/{id}/api-keys`; открытое значение возвращается только один раз.
-Для ротации создайте новый ключ, переключите датчик и отзовите старый через
-`POST /equipment/{id}/api-keys/{key_id}/revoke`. MQTT использует отдельную
-аутентификацию брокера. Администратор может выполнять те же операции в разделе
-«Оборудование» frontend.
 
 ## Контроль доставки телеметрии
 

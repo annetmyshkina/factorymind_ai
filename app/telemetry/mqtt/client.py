@@ -1,3 +1,6 @@
+import time
+from collections import deque
+
 import paho.mqtt.client as mqtt
 import structlog
 from sqlalchemy.orm import sessionmaker
@@ -7,6 +10,8 @@ from app.observability.metrics import MQTT_CONNECTED, observe_mqtt_message
 from app.telemetry.mqtt.handler import handle_message
 
 logger = structlog.get_logger(__name__)
+
+MQTT_SUBSCRIBER_USERNAME = "factorymind-api"
 
 
 def equipment_code_from_topic(topic_filter: str, topic: str) -> str | None:
@@ -37,15 +42,24 @@ class MQTTSubscriber:
         host: str,
         port: int,
         topic: str,
+        password: str,
+        max_messages_per_second: int = 100,
     ) -> None:
         if topic.split("/").count("+") != 1 or "#" in topic.split("/"):
             raise ValueError("MQTT telemetry topic must contain exactly one '+' level")
+        if not password:
+            raise ValueError("MQTT subscriber password must not be empty")
+        if max_messages_per_second <= 0:
+            raise ValueError("MQTT message rate limit must be positive")
 
         self._session_factory = session_factory
         self._host = host
         self._port = port
         self._topic = topic
+        self._max_messages_per_second = max_messages_per_second
+        self._message_times: deque[float] = deque()
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self._client.username_pw_set(MQTT_SUBSCRIBER_USERNAME, password)
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_message = self._on_message
@@ -83,6 +97,15 @@ class MQTTSubscriber:
         logger.warning("mqtt_disconnected", reason_code=reason_code)
 
     def _on_message(self, client, userdata, msg):
+        now = time.monotonic()
+        while self._message_times and self._message_times[0] <= now - 1:
+            self._message_times.popleft()
+        if len(self._message_times) >= self._max_messages_per_second:
+            observe_mqtt_message("rate_limited")
+            logger.warning("mqtt_rate_limit_exceeded", topic=msg.topic)
+            return
+        self._message_times.append(now)
+
         equipment_code = equipment_code_from_topic(self._topic, msg.topic)
         if equipment_code is None:
             observe_mqtt_message("unexpected_topic")

@@ -100,7 +100,7 @@ frontend-build:
 	cd frontend && npm run build
 
 simulator-run:
-	uv run python -m simulator
+	uv run --env-file .env python -m simulator
 
 simulator-start:
 	docker compose --profile simulation up -d --build simulator

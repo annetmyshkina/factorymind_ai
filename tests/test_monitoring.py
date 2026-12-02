@@ -92,6 +92,36 @@ def test_threshold_exceeded_creates_deviation(
     assert deviations[0].threshold_value == 80.0
 
 
+def test_deviation_list_is_paginated(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+) -> None:
+    for value in (81.0, 82.0, 83.0):
+        db_session.add(
+            EquipmentDeviation(
+                equipment_id=equipment["id"],
+                metric_name="temperature_c",
+                observed_value=value,
+                threshold_value=80.0,
+                message=f"temperature {value}",
+            ),
+        )
+    db_session.commit()
+
+    response = client.get(
+        f"/equipment/{equipment['id']}/deviations?limit=1&offset=1",
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.json()[0]["observed_value"] == 82.0
+    assert (
+        client.get(f"/equipment/{equipment['id']}/deviations?limit=0").status_code
+        == 422
+    )
+
+
 @pytest.mark.parametrize("operator", ["gt", "lt"])
 def test_equal_to_threshold_no_deviation(
     client: TestClient,

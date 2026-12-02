@@ -5,7 +5,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.incidents.models import Incident
-from app.incidents.service import add_deviation_link, add_incident
+from app.incidents.service import add_deviation_link, add_incident, change_severity
 from app.monitoring.metrics import METRICS
 from app.monitoring.models import EquipmentDeviation
 
@@ -21,6 +21,7 @@ SEVERITY_BY_METRIC: dict[str, str] = {
 }
 
 DEFAULT_INCIDENT_SEVERITY = "medium"
+SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 _ADVISORY_LOCK_NAMESPACE = 0x464D494E  # "FMIN" в пределах PostgreSQL int4
 
 
@@ -72,6 +73,10 @@ def ensure_incident_for_deviation(
     _lock_equipment(db, deviation.equipment_id)
 
     incident = find_active_incident(db, deviation.equipment_id)
+    deviation_severity = SEVERITY_BY_METRIC.get(
+        deviation.metric_name,
+        DEFAULT_INCIDENT_SEVERITY,
+    )
 
     if incident is None:
         metric = METRICS[deviation.metric_name]
@@ -80,10 +85,7 @@ def ensure_incident_for_deviation(
             equipment_id=deviation.equipment_id,
             title=f"{metric.name}: {deviation.observed_value:g} {metric.unit}",
             description=deviation.message,
-            severity=SEVERITY_BY_METRIC.get(
-                deviation.metric_name,
-                DEFAULT_INCIDENT_SEVERITY,
-            ),
+            severity=deviation_severity,
             source="automatic",
         )
         db.info.setdefault("auto_incident_severities", []).append(incident.severity)
@@ -95,6 +97,8 @@ def ensure_incident_for_deviation(
             metric_name=deviation.metric_name,
             severity=incident.severity,
         )
+    elif SEVERITY_RANK[deviation_severity] > SEVERITY_RANK[incident.severity]:
+        change_severity(db, incident, deviation_severity, actor="system")
 
     add_deviation_link(db, incident, deviation.id)
     return incident

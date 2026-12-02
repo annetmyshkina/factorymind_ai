@@ -12,6 +12,8 @@ concurrency:
 env:
   # Окружение задаётся явно: приложение не должно неявно включать development.
   ENVIRONMENT: test
+  MQTT_SUBSCRIBER_PASSWORD: ci-subscriber-password
+  MQTT_PUBLISHER_PASSWORD: ci-publisher-password
 
 jobs:
   checks:

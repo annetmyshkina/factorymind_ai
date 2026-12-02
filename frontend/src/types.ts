@@ -89,7 +89,6 @@ export interface Deviation {
   threshold_value: number;
   message: string;
   detected_at: string;
-  is_resolved: boolean;
 }
 
 export interface AnalysisCitedItem {

@@ -72,6 +72,7 @@ def _load_incident(
     incident_id: int,
     *,
     with_relations: bool = False,
+    for_update: bool = False,
 ) -> Incident:
     """Загружает инцидент с equipment (и опционально deviations/events)."""
     query = (
@@ -84,6 +85,8 @@ def _load_incident(
             selectinload(Incident.deviations),
             selectinload(Incident.events),
         )
+    if for_update:
+        query = query.with_for_update(of=Incident)
 
     incident = db.scalar(query)
     if incident is None:
@@ -128,13 +131,17 @@ def create(
 def list_incidents(
     status_filter: Annotated[IncidentStatus | None, Query(alias="status")] = None,
     equipment_id: int | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: Session = Depends(get_db),
 ) -> list[IncidentResponse]:
     """Возвращает инциденты с опциональными фильтрами."""
     query = (
         select(Incident)
         .options(joinedload(Incident.equipment))
-        .order_by(Incident.created_at.desc())
+        .order_by(Incident.created_at.desc(), Incident.id.desc())
+        .limit(limit)
+        .offset(offset)
     )
     if status_filter is not None:
         query = query.where(Incident.status == status_filter)
@@ -201,7 +208,7 @@ def update_incident(
     db: Session = Depends(get_db),
 ) -> IncidentResponse:
     """Обновляет статус/исполнителя/severity."""
-    incident = _load_incident(db, incident_id)
+    incident = _load_incident(db, incident_id, for_update=True)
     old_status = incident.status
 
     try:

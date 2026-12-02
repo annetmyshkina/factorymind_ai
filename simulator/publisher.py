@@ -33,6 +33,7 @@ class MQTTPublisher:
         host: str,
         port: int,
         topic: str,
+        password: str,
         client_id: str | None = None,
         qos: int = 1,
         connection_timeout: float = 10,
@@ -45,6 +46,8 @@ class MQTTPublisher:
             raise ValueError("MQTT QoS must be 0, 1 or 2")
         if connection_timeout <= 0:
             raise ValueError("connection timeout must be positive")
+        if not password:
+            raise ValueError("MQTT publisher password must not be empty")
         render_topic(topic, "VALIDATION")
         self._host = host
         self._port = port
@@ -56,6 +59,7 @@ class MQTTPublisher:
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id or f"factorymind-simulator-{uuid4().hex[:12]}",
         )
+        self._client.username_pw_set("factorymind-simulator", password)
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.reconnect_delay_set(min_delay=1, max_delay=30)

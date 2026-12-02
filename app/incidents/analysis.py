@@ -195,7 +195,6 @@ def prepare_incident_analysis(
                 "threshold_value": deviation.threshold_value,
                 "message": deviation.message,
                 "detected_at": deviation.detected_at.isoformat(),
-                "is_resolved": deviation.is_resolved,
                 "telemetry": (
                     _telemetry_payload(telemetry) if telemetry is not None else None
                 ),

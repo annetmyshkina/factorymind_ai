@@ -1,5 +1,7 @@
+from typing import Annotated
+
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -91,6 +93,8 @@ def list_monitoring_rules(
 )
 def list_deviations(
     equipment_id: int,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: Session = Depends(get_db),
 ) -> list[EquipmentDeviationResponse]:
     """Возвращает зафиксированные отклонения оборудования."""
@@ -104,7 +108,12 @@ def list_deviations(
     deviations = db.scalars(
         select(EquipmentDeviation)
         .where(EquipmentDeviation.equipment_id == equipment_id)
-        .order_by(EquipmentDeviation.detected_at.desc()),
+        .order_by(
+            EquipmentDeviation.detected_at.desc(),
+            EquipmentDeviation.id.desc(),
+        )
+        .limit(limit)
+        .offset(offset),
     ).all()
 
     return list(deviations)

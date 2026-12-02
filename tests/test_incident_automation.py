@@ -176,6 +176,55 @@ def test_repeated_deviation_reuses_active_incident(
     assert event_types.count("deviation_linked") == 2
 
 
+def test_more_severe_deviation_escalates_active_incident(
+    client: TestClient,
+    equipment: dict,
+    db_session: Session,
+) -> None:
+    _create_rule(
+        db_session,
+        equipment["id"],
+        metric_name="ambient_temperature_c",
+        threshold_value=30.0,
+    )
+    _create_rule(
+        db_session,
+        equipment["id"],
+        metric_name="temperature_c",
+        threshold_value=80.0,
+    )
+
+    _post_telemetry(
+        client,
+        equipment["id"],
+        {
+            "temperature_c": 70.0,
+            "vibration_mm_s": 1.0,
+            "ambient_temperature_c": 35.0,
+        },
+    )
+    incident = _incidents(db_session)[0]
+    assert incident.severity == "medium"
+
+    _post_telemetry(
+        client,
+        equipment["id"],
+        {
+            "temperature_c": 90.0,
+            "vibration_mm_s": 1.0,
+            "ambient_temperature_c": 20.0,
+        },
+    )
+
+    db_session.refresh(incident)
+    assert incident.severity == "critical"
+    detail = client.get(f"/incidents/{incident.id}").json()
+    severity_events = [
+        event for event in detail["events"] if event["event_type"] == "severity_changed"
+    ]
+    assert severity_events[-1]["payload"]["to"] == "critical"
+
+
 def test_multiple_deviations_in_one_telemetry_share_incident(
     client: TestClient,
     equipment: dict,

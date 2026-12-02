@@ -4,6 +4,7 @@ from pathlib import Path
 
 os.environ["ENVIRONMENT"] = "test"
 os.environ["LOG_TO_FILES"] = "false"
+os.environ["MQTT_SUBSCRIBER_PASSWORD"] = "test-subscriber-password"
 
 import pytest
 from fastapi.testclient import TestClient

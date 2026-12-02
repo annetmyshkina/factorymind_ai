@@ -21,17 +21,23 @@ services:
     image: eclipse-mosquitto:2
     container_name: factorymind-mosquitto
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/mosquitto/config/setup.sh"]
+    environment:
+      MQTT_SUBSCRIBER_PASSWORD: ${MQTT_SUBSCRIBER_PASSWORD}
+      MQTT_PUBLISHER_PASSWORD: ${MQTT_PUBLISHER_PASSWORD}
+      MQTT_TELEMETRY_TOPIC: ${MQTT_TELEMETRY_TOPIC:-factorymind/equipment/+/telemetry}
     ports:
       - "127.0.0.1:1883:1883"
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/setup.sh:/mosquitto/config/setup.sh:ro
       - mosquitto_data:/mosquitto/data
       - mosquitto_log:/mosquitto/log
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "mosquitto_pub -h 127.0.0.1 -p 1883 -t healthcheck -m ok",
+          "mosquitto_pub -h 127.0.0.1 -p 1883 -u factorymind-simulator -P \"$${MQTT_PUBLISHER_PASSWORD}\" -t healthcheck -m ok",
         ]
       interval: 10s
       timeout: 5s
@@ -50,6 +56,7 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: "1883"
       MQTT_TELEMETRY_TOPIC: ${MQTT_TELEMETRY_TOPIC:-factorymind/equipment/+/telemetry}
+      MQTT_PUBLISHER_PASSWORD: ${MQTT_PUBLISHER_PASSWORD}
       SIMULATOR_EQUIPMENT_CODES: ${SIMULATOR_EQUIPMENT_CODES:-CMP-01,CMP-02,CMP-03}
       SIMULATOR_SCENARIO: ${SIMULATOR_SCENARIO:-demo_cycle}
       SIMULATOR_INTERVAL_SECONDS: ${SIMULATOR_INTERVAL_SECONDS:-2}

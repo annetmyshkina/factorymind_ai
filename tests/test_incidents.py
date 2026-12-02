@@ -198,6 +198,23 @@ def test_list_incidents_sorted_by_created_at_desc(
     assert [item["id"] for item in data] == list(reversed(ids))
 
 
+def test_list_incidents_is_paginated(
+    client: TestClient,
+    equipment: dict,
+) -> None:
+    ids = [
+        _create_incident(client, equipment["id"], title=f"#{index}")["id"]
+        for index in range(3)
+    ]
+
+    response = client.get("/incidents?limit=1&offset=1")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [ids[1]]
+    assert client.get("/incidents?limit=0").status_code == 422
+    assert client.get("/incidents?limit=501").status_code == 422
+
+
 @pytest.mark.parametrize(
     ("from_status", "to_status"),
     [

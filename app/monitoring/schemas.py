@@ -96,4 +96,3 @@ class EquipmentDeviationResponse(BaseModel):
     threshold_value: float
     message: str
     detected_at: AwareDatetime
-    is_resolved: bool

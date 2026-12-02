@@ -270,6 +270,7 @@ def test_mqtt_publisher_uses_rendered_topic_and_qos() -> None:
             host="mqtt.test",
             port=1883,
             topic="plant/+/telemetry",
+            password="publisher-secret",
         ) as publisher:
             publisher.publish(event)
 
@@ -282,6 +283,10 @@ def test_mqtt_publisher_uses_rendered_topic_and_qos() -> None:
     publish_result.wait_for_publish.assert_called_once_with(timeout=10)
     client.loop_start.assert_called_once_with()
     client.reconnect_delay_set.assert_called_once_with(min_delay=1, max_delay=30)
+    client.username_pw_set.assert_called_once_with(
+        "factorymind-simulator",
+        "publisher-secret",
+    )
     client.loop_stop.assert_called_once_with()
     client.disconnect.assert_called_once_with()
 
@@ -313,6 +318,7 @@ def test_mqtt_publish_retries_same_event_after_disconnect() -> None:
             host="mqtt.test",
             port=1883,
             topic="plant/+/telemetry",
+            password="publisher-secret",
         ) as publisher:
             publisher.publish(event)
 
@@ -322,8 +328,18 @@ def test_mqtt_publish_retries_same_event_after_disconnect() -> None:
 
 def test_default_mqtt_client_ids_are_unique() -> None:
     with patch("simulator.publisher.mqtt.Client") as client_factory:
-        MQTTPublisher(host="mqtt.test", port=1883, topic="plant/+/telemetry")
-        MQTTPublisher(host="mqtt.test", port=1883, topic="plant/+/telemetry")
+        MQTTPublisher(
+            host="mqtt.test",
+            port=1883,
+            topic="plant/+/telemetry",
+            password="publisher-secret",
+        )
+        MQTTPublisher(
+            host="mqtt.test",
+            port=1883,
+            topic="plant/+/telemetry",
+            password="publisher-secret",
+        )
 
     first_id = client_factory.call_args_list[0].kwargs["client_id"]
     second_id = client_factory.call_args_list[1].kwargs["client_id"]

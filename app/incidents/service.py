@@ -218,6 +218,18 @@ def add_deviation_link(
     actor: str | None = None,
 ) -> None:
     """Связывает отклонение с инцидентом без commit (идемпотентно)."""
+    deviation = db.scalar(
+        select(EquipmentDeviation)
+        .where(EquipmentDeviation.id == deviation_id)
+        .with_for_update(),
+    )
+    if deviation is None:
+        raise DeviationNotFoundError("Отклонение не найдено")
+    if deviation.equipment_id != incident.equipment_id:
+        raise DeviationEquipmentMismatchError(
+            f"Отклонение {deviation_id} относится к другому оборудованию",
+        )
+
     existing = db.scalar(
         select(IncidentDeviation).where(
             IncidentDeviation.deviation_id == deviation_id,
@@ -256,15 +268,6 @@ def link_deviation(
     actor: str | None = None,
 ) -> None:
     """Привязывает отклонение (идемпотентно) и фиксирует транзакцию."""
-    deviation = db.get(EquipmentDeviation, deviation_id)
-    if deviation is None:
-        raise DeviationNotFoundError("Отклонение не найдено")
-
-    if deviation.equipment_id != incident.equipment_id:
-        raise DeviationEquipmentMismatchError(
-            f"Отклонение {deviation_id} относится к другому оборудованию",
-        )
-
     add_deviation_link(db, incident, deviation_id, actor=actor)
     db.commit()
 

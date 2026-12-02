@@ -39,6 +39,8 @@ async def lifespan(app: FastAPI):
             host=settings.mqtt_host,
             port=settings.mqtt_port,
             topic=settings.mqtt_telemetry_topic,
+            password=settings.mqtt_subscriber_password.get_secret_value(),
+            max_messages_per_second=settings.mqtt_max_messages_per_second,
         )
         subscriber.start()
         app.state.mqtt_client = subscriber

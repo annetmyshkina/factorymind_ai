@@ -186,6 +186,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 host=args.host,
                 port=args.port,
                 topic=args.topic,
+                password=_env("MQTT_PUBLISHER_PASSWORD", ""),
             )
         with publisher:
             SimulatorRunner(config, publisher).run()

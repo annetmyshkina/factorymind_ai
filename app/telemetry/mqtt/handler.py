@@ -21,6 +21,7 @@ from app.telemetry.models import EquipmentTelemetry, ProcessedMQTTEvent
 from app.telemetry.mqtt.schemas import MQTTTelemetryMessage
 
 logger = structlog.get_logger(__name__)
+MAX_MQTT_PAYLOAD_BYTES = 64 * 1024
 
 
 def handle_message(
@@ -30,6 +31,10 @@ def handle_message(
     topic_equipment_code: str | None = None,
 ) -> None:
     """Обрабатывает одно MQTT-сообщение."""
+    if len(payload) > MAX_MQTT_PAYLOAD_BYTES:
+        observe_mqtt_message("payload_too_large")
+        logger.warning("mqtt_payload_too_large", payload_size=len(payload))
+        return
     try:
         raw = json.loads(payload)
     except json.JSONDecodeError:
