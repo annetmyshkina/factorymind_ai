@@ -13,7 +13,7 @@ from app.ai.errors import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from app.ai.providers._utils import elapsed_ms, optional_int
+from app.ai.providers._utils import elapsed_ms, optional_int, read_limited_json
 from app.ai.providers.base import LLMProvider
 
 
@@ -62,8 +62,13 @@ class OllamaProvider(LLMProvider):
 
         started = time.perf_counter()
         try:
-            response = self._client.post("/api/chat", json=payload)
-            response.raise_for_status()
+            with self._client.stream("POST", "/api/chat", json=payload) as response:
+                response.raise_for_status()
+                data = read_limited_json(
+                    response,
+                    provider=self.name,
+                    source="Ollama",
+                )
         except httpx2.TimeoutException as exc:
             raise LLMTimeoutError(
                 "Ollama не ответил за отведённое время",
@@ -88,17 +93,9 @@ class OllamaProvider(LLMProvider):
 
         latency_ms = elapsed_ms(started)
 
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise LLMResponseError(
-                "Ollama вернул не-JSON ответ",
-                provider=self.name,
-            ) from exc
-
         message = data.get("message") if isinstance(data, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content:
+        if not isinstance(content, str) or not content.strip():
             raise LLMResponseError(
                 "В ответе Ollama нет message.content",
                 provider=self.name,

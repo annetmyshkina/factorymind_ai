@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -129,6 +130,31 @@ def test_prompt_version_is_immutable(client: TestClient) -> None:
 
     assert client.patch(url, json={"content": "Новый текст"}).status_code == 405
     assert client.delete(url).status_code == 405
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"name": "   "},
+        {"version": "   "},
+        {"content": "   "},
+        {"content": "x" * 64_001},
+        {"unexpected": True},
+    ],
+)
+def test_create_prompt_version_rejects_invalid_payload(
+    client: TestClient,
+    overrides: dict,
+) -> None:
+    payload = {
+        "name": "incident-analysis",
+        "version": "v1",
+        "content": "Analyse",
+    }
+
+    response = client.post("/ai/prompts", json={**payload, **overrides})
+
+    assert response.status_code == 422
 
 
 def test_prompt_version_validation(client: TestClient) -> None:

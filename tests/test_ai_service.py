@@ -145,4 +145,9 @@ def test_execute_call_rejects_unexpected_error(db_session) -> None:
     with pytest.raises(RuntimeError):
         execute_call(db_session, provider, MESSAGES)
 
-    assert db_session.scalar(select(LLMCall)) is None
+    saved = db_session.scalar(select(LLMCall))
+    assert saved is not None
+    assert saved.status == "error"
+    assert saved.error_type == "unexpected_error"
+    assert saved.error_message == ("Непредвиденная ошибка при вызове LLM-провайдера")
+    assert "boom" not in saved.error_message

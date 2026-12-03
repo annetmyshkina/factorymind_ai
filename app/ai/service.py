@@ -83,6 +83,43 @@ def execute_call(
             error_type=call.error_type,
         )
         return call
+    except Exception:
+        call = LLMCall(
+            provider=provider.name,
+            model=provider.model,
+            prompt_version=prompt_version,
+            experiment_run_id=experiment_run_id,
+            experiment_attempt=experiment_attempt,
+            lease_token=lease_token,
+            request_messages=_messages_payload(messages),
+            parameters=_parameters(temperature, max_tokens),
+            status="error",
+            error_type="unexpected_error",
+            error_message="Непредвиденная ошибка при вызове LLM-провайдера",
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        try:
+            db.add(call)
+            db.commit()
+            observe_llm_call(
+                provider=call.provider,
+                status=call.status,
+                latency_ms=call.latency_ms,
+                error_type=call.error_type,
+            )
+            logger.error(
+                "llm_call_unexpected_error",
+                call_id=call.id,
+                provider=call.provider,
+                error_type=call.error_type,
+            )
+        except Exception:
+            db.rollback()
+            logger.error(
+                "llm_call_unexpected_error_persistence_failed",
+                provider=provider.name,
+            )
+        raise
 
     call = LLMCall(
         provider=response.provider,

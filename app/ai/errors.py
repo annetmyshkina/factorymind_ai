@@ -44,3 +44,7 @@ class UnknownProviderError(ValueError):
 
 class ProviderNotConfiguredError(ValueError):
     """Для провайдера не заданы обязательные настройки."""
+
+
+class ModelNotAllowedError(ValueError):
+    """Модель не входит в разрешённый набор."""

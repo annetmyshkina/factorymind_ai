@@ -1,3 +1,6 @@
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -41,10 +44,13 @@ class Settings(BaseSettings):
 
     compatible_base_url: str | None = None
     compatible_model: str | None = None
-    compatible_api_key: str | None = None
+    compatible_api_key: SecretStr | None = None
     compatible_auth_scheme: str = "Bearer"
 
-    llm_timeout_seconds: float = 60.0
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_allowed_models: list[str] = Field(default_factory=list)
+    llm_api_calls_per_minute: int = Field(default=20, gt=0, le=10_000)
+    llm_api_max_concurrent_calls: int = Field(default=2, gt=0, le=100)
     experiment_worker_lease_seconds: int = Field(default=120, gt=0)
     experiment_worker_poll_seconds: float = Field(default=1.0, gt=0)
     experiment_max_attempts: int = Field(default=3, gt=0)
@@ -103,6 +109,41 @@ class Settings(BaseSettings):
                 "EXPERIMENT_WORKER_LEASE_SECONDS должен быть больше "
                 "LLM_TIMEOUT_SECONDS",
             )
+        if self.compatible_auth_scheme not in {"Bearer", "Api-Key"}:
+            raise ValueError(
+                "COMPATIBLE_AUTH_SCHEME должен быть Bearer или Api-Key",
+            )
+        if any(
+            not model.strip() or len(model) > 100 for model in self.llm_allowed_models
+        ):
+            raise ValueError(
+                "LLM_ALLOWED_MODELS должен содержать непустые имена до 100 символов",
+            )
+        self.llm_allowed_models = [model.strip() for model in self.llm_allowed_models]
+        if self.compatible_base_url:
+            parsed_url = urlsplit(self.compatible_base_url)
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+                raise ValueError(
+                    "COMPATIBLE_BASE_URL должен быть HTTP(S)-адресом",
+                )
+            if parsed_url.username or parsed_url.password:
+                raise ValueError(
+                    "COMPATIBLE_BASE_URL не должен содержать credentials",
+                )
+            local_host = parsed_url.hostname == "localhost"
+            try:
+                local_host = local_host or ip_address(parsed_url.hostname).is_loopback
+            except ValueError:
+                pass
+            if (
+                self.environment not in {"development", "test"}
+                and parsed_url.scheme != "https"
+                and not local_host
+            ):
+                raise ValueError(
+                    "COMPATIBLE_BASE_URL должен использовать HTTPS "
+                    "вне development/test",
+                )
         token_value = (
             self.telegram_bot_token.get_secret_value().strip()
             if self.telegram_bot_token is not None

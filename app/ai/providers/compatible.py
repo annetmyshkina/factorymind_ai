@@ -13,7 +13,7 @@ from app.ai.errors import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from app.ai.providers._utils import elapsed_ms, optional_int
+from app.ai.providers._utils import elapsed_ms, optional_int, read_limited_json
 from app.ai.providers.base import LLMProvider
 
 
@@ -69,8 +69,17 @@ class CompatibleProvider(LLMProvider):
 
         started = time.perf_counter()
         try:
-            response = self._client.post("/chat/completions", json=payload)
-            response.raise_for_status()
+            with self._client.stream(
+                "POST",
+                "/chat/completions",
+                json=payload,
+            ) as response:
+                response.raise_for_status()
+                data = read_limited_json(
+                    response,
+                    provider=self.name,
+                    source="Провайдер",
+                )
         except httpx2.TimeoutException as exc:
             raise LLMTimeoutError(
                 "Провайдер не ответил за отведённое время",
@@ -95,14 +104,6 @@ class CompatibleProvider(LLMProvider):
 
         latency_ms = elapsed_ms(started)
 
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise LLMResponseError(
-                "Провайдер вернул не-JSON ответ",
-                provider=self.name,
-            ) from exc
-
         choices = data.get("choices") if isinstance(data, dict) else None
         try:
             content = choices[0]["message"]["content"]
@@ -112,7 +113,7 @@ class CompatibleProvider(LLMProvider):
                 provider=self.name,
             ) from exc
 
-        if not isinstance(content, str) or not content:
+        if not isinstance(content, str) or not content.strip():
             raise LLMResponseError(
                 "Провайдер вернул пустой ответ",
                 provider=self.name,

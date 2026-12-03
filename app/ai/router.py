@@ -9,7 +9,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai.contracts import ChatMessage
-from app.ai.errors import ProviderNotConfiguredError, UnknownProviderError
+from app.ai.errors import (
+    ModelNotAllowedError,
+    ProviderNotConfiguredError,
+    UnknownProviderError,
+)
+from app.ai.limits import LLMCallLimiter, LLMCallLimitError
 from app.ai.models import LLMCall, PromptVersion
 from app.ai.providers.factory import build_provider
 from app.ai.schemas import (
@@ -24,6 +29,7 @@ from app.auth.dependencies import (
     require_authenticated,
     require_engineer,
 )
+from app.auth.models import User
 from app.core.config import settings
 from app.core.database import get_db
 
@@ -34,52 +40,70 @@ router = APIRouter(
 )
 
 logger = structlog.get_logger(__name__)
+llm_call_limiter = LLMCallLimiter(
+    calls_per_minute=settings.llm_api_calls_per_minute,
+    max_concurrent_calls=settings.llm_api_max_concurrent_calls,
+)
 
 
 @router.post(
     "/calls",
     response_model=LLMCallResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_engineer)],
 )
 def create_call(
     payload: LLMCallCreate,
+    current_user: Annotated[User, Depends(require_engineer)],
     db: Session = Depends(get_db),
 ) -> LLMCallResponse:
     """Вызывает модель и сохраняет вызов в журнал."""
     try:
-        provider = build_provider(
-            payload.provider,
-            settings,
-            model=payload.model,
-        )
-    except UnknownProviderError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
-        ) from exc
+        with llm_call_limiter.acquire(current_user.id):
+            try:
+                provider = build_provider(
+                    payload.provider,
+                    settings,
+                    model=payload.model,
+                )
+            except (UnknownProviderError, ModelNotAllowedError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from exc
+            except ProviderNotConfiguredError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=str(exc),
+                ) from exc
 
-    messages = [
-        ChatMessage(role=message.role, content=message.content)
-        for message in payload.messages
-    ]
+            messages = [
+                ChatMessage(role=message.role, content=message.content)
+                for message in payload.messages
+            ]
 
-    try:
-        call = execute_call(
-            db,
-            provider,
-            messages,
-            temperature=payload.temperature,
-            max_tokens=payload.max_tokens,
-            prompt_version=payload.prompt_version,
-        )
-    finally:
-        provider.close()
+            try:
+                call = execute_call(
+                    db,
+                    provider,
+                    messages,
+                    temperature=payload.temperature,
+                    max_tokens=payload.max_tokens,
+                    prompt_version=payload.prompt_version,
+                )
+            finally:
+                try:
+                    provider.close()
+                except Exception:
+                    logger.error(
+                        "llm_provider_close_failed",
+                        provider=provider.name,
+                    )
+    except LLMCallLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "60"},
+        ) from exc
 
     if call.status == "error":
         status_code = (
@@ -95,7 +119,11 @@ def create_call(
     return call
 
 
-@router.get("/calls", response_model=list[LLMCallResponse])
+@router.get(
+    "/calls",
+    response_model=list[LLMCallResponse],
+    dependencies=[Depends(require_engineer)],
+)
 def list_calls(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -120,7 +148,11 @@ def list_calls(
     return list(db.scalars(query).all())
 
 
-@router.get("/calls/{call_id}", response_model=LLMCallResponse)
+@router.get(
+    "/calls/{call_id}",
+    response_model=LLMCallResponse,
+    dependencies=[Depends(require_engineer)],
+)
 def get_call(
     call_id: int,
     db: Session = Depends(get_db),
@@ -165,7 +197,11 @@ def create_prompt_version(
     return prompt
 
 
-@router.get("/prompts", response_model=list[PromptVersionResponse])
+@router.get(
+    "/prompts",
+    response_model=list[PromptVersionResponse],
+    dependencies=[Depends(require_engineer)],
+)
 def list_prompt_versions(
     name: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -184,7 +220,11 @@ def list_prompt_versions(
     return list(db.scalars(query).all())
 
 
-@router.get("/prompts/{prompt_id}", response_model=PromptVersionResponse)
+@router.get(
+    "/prompts/{prompt_id}",
+    response_model=PromptVersionResponse,
+    dependencies=[Depends(require_engineer)],
+)
 def get_prompt_version(
     prompt_id: int,
     db: Session = Depends(get_db),

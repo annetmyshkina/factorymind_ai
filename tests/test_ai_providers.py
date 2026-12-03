@@ -14,6 +14,7 @@ from app.ai.errors import (
     ProviderNotConfiguredError,
     UnknownProviderError,
 )
+from app.ai.providers._utils import MAX_LLM_RESPONSE_BYTES
 from app.ai.providers.compatible import CompatibleProvider
 from app.ai.providers.factory import build_provider
 from app.ai.providers.ollama import OllamaProvider
@@ -153,6 +154,20 @@ def test_ollama_missing_content_maps_to_response_error() -> None:
         provider.chat(MESSAGES)
 
 
+def test_ollama_whitespace_content_maps_to_response_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"message": {"content": "   "}})
+
+    provider = OllamaProvider(
+        base_url="http://llm.test",
+        model="llama3.1",
+        transport=_mock(handler),
+    )
+
+    with pytest.raises(LLMResponseError):
+        provider.chat(MESSAGES)
+
+
 def test_compatible_sends_request_and_parses_response() -> None:
     captured: list[httpx2.Request] = []
 
@@ -272,6 +287,44 @@ def test_compatible_missing_choices_maps_to_response_error() -> None:
         provider.chat(MESSAGES)
 
 
+def test_compatible_whitespace_content_maps_to_response_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={"choices": [{"message": {"content": "\n\t"}}]},
+        )
+
+    provider = CompatibleProvider(
+        base_url="https://api.test/v1",
+        model="gpt-4o-mini",
+        transport=_mock(handler),
+    )
+
+    with pytest.raises(LLMResponseError):
+        provider.chat(MESSAGES)
+
+
+def test_compatible_rejects_oversized_response() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "x" * MAX_LLM_RESPONSE_BYTES}},
+                ],
+            },
+        )
+
+    provider = CompatibleProvider(
+        base_url="https://api.test/v1",
+        model="gpt-4o-mini",
+        transport=_mock(handler),
+    )
+
+    with pytest.raises(LLMResponseError, match="слишком большой"):
+        provider.chat(MESSAGES)
+
+
 def test_compatible_sends_model_override() -> None:
     captured: list[httpx2.Request] = []
 
@@ -337,11 +390,22 @@ def test_build_provider_model_override() -> None:
     settings = _settings(
         compatible_base_url="https://api.test/v1",
         compatible_model="default-model",
+        llm_allowed_models=["override"],
     )
 
     provider = build_provider("compatible", settings, model="override")
 
     assert provider.model == "override"
+
+
+def test_build_provider_rejects_model_outside_allowlist() -> None:
+    settings = _settings(
+        compatible_base_url="https://api.test/v1",
+        compatible_model="default-model",
+    )
+
+    with pytest.raises(ValueError, match="не входит"):
+        build_provider("compatible", settings, model="expensive-model")
 
 
 def test_build_provider_requires_base_url() -> None:
@@ -362,3 +426,46 @@ def test_build_provider_requires_model() -> None:
 def test_build_provider_rejects_unknown_name() -> None:
     with pytest.raises(UnknownProviderError, match="Неизвестный провайдер"):
         build_provider("anthropic", _settings())
+
+
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_settings_reject_non_positive_llm_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="llm_timeout_seconds"):
+        _settings(llm_timeout_seconds=timeout)
+
+
+def test_settings_reject_insecure_remote_compatible_url_in_production() -> None:
+    with pytest.raises(ValueError, match="HTTPS"):
+        _settings(
+            environment="production",
+            auth_jwt_secret="production-secret-that-is-long-enough",
+            auth_bootstrap_enabled=False,
+            compatible_base_url="http://api.example.com/v1",
+        )
+
+
+def test_settings_allow_loopback_http_compatible_url_in_production() -> None:
+    settings = _settings(
+        environment="production",
+        auth_jwt_secret="production-secret-that-is-long-enough",
+        auth_bootstrap_enabled=False,
+        compatible_base_url="http://127.0.0.1:8080/v1",
+    )
+
+    assert settings.compatible_base_url == "http://127.0.0.1:8080/v1"
+
+
+def test_compatible_api_key_is_secret() -> None:
+    settings = _settings(compatible_api_key="top-secret")
+
+    assert "top-secret" not in repr(settings)
+
+
+def test_settings_reject_credentials_in_compatible_url() -> None:
+    with pytest.raises(ValueError, match="credentials"):
+        _settings(compatible_base_url="https://user:password@api.example.com/v1")
+
+
+def test_settings_reject_unknown_compatible_auth_scheme() -> None:
+    with pytest.raises(ValueError, match="COMPATIBLE_AUTH_SCHEME"):
+        _settings(compatible_auth_scheme="Basic")

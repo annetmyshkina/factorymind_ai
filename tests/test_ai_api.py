@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.ai.contracts import ChatMessage, LLMResponse, LLMUsage
 from app.ai.errors import LLMProviderError, LLMResponseError, LLMTimeoutError
+from app.ai.limits import LLMCallLimiter
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
 from app.ai.router import create_call
 from app.ai.schemas import LLMCallCreate
+from app.auth.models import User
 from app.core.config import Settings
 
 
@@ -23,9 +25,11 @@ class FakeProvider(LLMProvider):
         *,
         response: LLMResponse | None = None,
         error: Exception | None = None,
+        close_error: Exception | None = None,
     ) -> None:
         self.response = response
         self.error = error
+        self.close_error = close_error
         self.calls: list[dict] = []
         self.closed = False
 
@@ -52,6 +56,8 @@ class FakeProvider(LLMProvider):
 
     def close(self) -> None:
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
 
 
 def _payload(**overrides) -> dict:
@@ -181,14 +187,41 @@ def test_create_call_timeout_returns_504_and_saves(
 
 def test_create_call_closes_provider_after_unexpected_error(
     db_session: Session,
+    admin_user: User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = FakeProvider(error=RuntimeError("unexpected"))
     _patch_provider(monkeypatch, provider)
 
     with pytest.raises(RuntimeError, match="unexpected"):
-        create_call(LLMCallCreate.model_validate(_payload()), db_session)
+        create_call(
+            LLMCallCreate.model_validate(_payload()),
+            admin_user,
+            db_session,
+        )
 
+    assert provider.closed is True
+
+
+def test_create_call_does_not_mask_success_when_close_fails(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider(
+        response=LLMResponse(
+            provider="compatible",
+            model="fake-model",
+            content="ok",
+            latency_ms=5,
+        ),
+        close_error=RuntimeError("close failed"),
+    )
+    _patch_provider(monkeypatch, provider)
+
+    response = client.post("/ai/calls", json=_payload())
+
+    assert response.status_code == 201
+    assert response.json()["response_text"] == "ok"
     assert provider.closed is True
 
 
@@ -250,6 +283,51 @@ def test_create_call_unconfigured_provider_returns_500(
 
     assert response.status_code == 500
     assert "COMPATIBLE_BASE_URL" in response.json()["detail"]
+
+
+def test_create_call_rejects_model_outside_allowlist(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.ai.router.settings",
+        Settings(
+            _env_file=None,
+            postgres_password="test",
+            compatible_base_url="https://api.test/v1",
+            compatible_model="default-model",
+        ),
+    )
+
+    response = client.post("/ai/calls", json=_payload(model="expensive-model"))
+
+    assert response.status_code == 422
+    assert "не входит" in response.json()["detail"]
+
+
+def test_create_call_rate_limit_returns_429(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider(
+        response=LLMResponse(
+            provider="compatible",
+            model="fake-model",
+            content="ok",
+            latency_ms=5,
+        ),
+    )
+    _patch_provider(monkeypatch, provider)
+    monkeypatch.setattr(
+        "app.ai.router.llm_call_limiter",
+        LLMCallLimiter(calls_per_minute=1, max_concurrent_calls=1),
+    )
+
+    assert client.post("/ai/calls", json=_payload()).status_code == 201
+    response = client.post("/ai/calls", json=_payload())
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "60"
 
 
 def test_get_call(
@@ -323,10 +401,15 @@ def test_list_calls_rejects_invalid_filters(client: TestClient) -> None:
     "overrides",
     [
         {"messages": []},
+        {"messages": [{"role": "user", "content": "   "}]},
         {"temperature": 2.5},
         {"max_tokens": 0},
+        {"max_tokens": 16_385},
         {"messages": [{"role": "tool", "content": "x"}]},
         {"provider": ""},
+        {"model": "   "},
+        {"prompt_version": "   "},
+        {"unexpected": True},
     ],
 )
 def test_create_call_validation(
@@ -334,5 +417,31 @@ def test_create_call_validation(
     overrides: dict,
 ) -> None:
     response = client.post("/ai/calls", json=_payload(**overrides))
+
+    assert response.status_code == 422
+
+
+def test_create_call_rejects_too_many_messages(client: TestClient) -> None:
+    response = client.post(
+        "/ai/calls",
+        json=_payload(
+            messages=[{"role": "user", "content": "x"}] * 51,
+        ),
+    )
+
+    assert response.status_code == 422
+
+
+def test_create_call_rejects_oversized_total_prompt(client: TestClient) -> None:
+    response = client.post(
+        "/ai/calls",
+        json=_payload(
+            messages=[
+                {"role": "user", "content": "x" * 32_000},
+                {"role": "user", "content": "y" * 32_000},
+                {"role": "user", "content": "z"},
+            ],
+        ),
+    )
 
     assert response.status_code == 422

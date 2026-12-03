@@ -2,23 +2,48 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+MAX_LLM_MESSAGES = 50
+MAX_LLM_MESSAGE_CHARS = 32_000
+MAX_LLM_PROMPT_CHARS = 64_000
+MAX_LLM_OUTPUT_TOKENS = 16_384
+MAX_PROMPT_VERSION_CHARS = 64_000
 
 
 class ChatMessageSchema(BaseModel):
     """Сообщение чата в запросе к модели."""
+
+    model_config = ConfigDict(extra="forbid")
 
     role: Literal["system", "user", "assistant"] = Field(
         description="Роль автора сообщения",
     )
     content: str = Field(
         min_length=1,
+        max_length=MAX_LLM_MESSAGE_CHARS,
         description="Текст сообщения",
     )
+
+    @field_validator("content")
+    @classmethod
+    def content_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Текст сообщения не должен быть пустым")
+        return value
 
 
 class LLMCallCreate(BaseModel):
     """Запрос на вызов модели."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     provider: str = Field(
         min_length=1,
@@ -27,11 +52,13 @@ class LLMCallCreate(BaseModel):
     )
     model: str | None = Field(
         default=None,
+        min_length=1,
         max_length=100,
         description="Переопределение модели по умолчанию",
     )
     messages: list[ChatMessageSchema] = Field(
         min_length=1,
+        max_length=MAX_LLM_MESSAGES,
         description="Сообщения чата",
     )
     temperature: float = Field(
@@ -43,13 +70,27 @@ class LLMCallCreate(BaseModel):
     max_tokens: int | None = Field(
         default=None,
         gt=0,
+        le=MAX_LLM_OUTPUT_TOKENS,
         description="Ограничение длины ответа",
     )
     prompt_version: str | None = Field(
         default=None,
+        min_length=1,
         max_length=50,
         description="Метка версии промпта для воспроизводимости",
     )
+
+    @model_validator(mode="after")
+    def prompt_size_is_bounded(self) -> "LLMCallCreate":
+        if (
+            sum(len(message.content) for message in self.messages)
+            > MAX_LLM_PROMPT_CHARS
+        ):
+            raise ValueError(
+                f"Суммарный текст сообщений должен быть не больше "
+                f"{MAX_LLM_PROMPT_CHARS} символов",
+            )
+        return self
 
 
 class LLMCallResponse(BaseModel):
@@ -82,6 +123,8 @@ class LLMCallResponse(BaseModel):
 class PromptVersionCreate(BaseModel):
     """Запрос на создание версии промпта."""
 
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     name: str = Field(
         min_length=1,
         max_length=100,
@@ -94,6 +137,7 @@ class PromptVersionCreate(BaseModel):
     )
     content: str = Field(
         min_length=1,
+        max_length=MAX_PROMPT_VERSION_CHARS,
         description="Текст промпта",
     )
 
@@ -122,7 +166,7 @@ class GenerationParameters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    max_tokens: int | None = Field(default=None, gt=0)
+    max_tokens: int | None = Field(default=None, gt=0, le=MAX_LLM_OUTPUT_TOKENS)
 
 
 CriterionTerm = Annotated[str, Field(min_length=1)]
