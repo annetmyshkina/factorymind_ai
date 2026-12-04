@@ -9,10 +9,12 @@ from app.ai.schemas import (
     ExperimentDetailResponse,
     ExperimentReportResponse,
 )
-from app.auth.dependencies import require_admin, require_authenticated
+from app.auth.dependencies import require_admin, require_authenticated, require_engineer
 from app.core.database import get_db
 from app.experiments.service import (
     ExperimentConflictError,
+    ExperimentInputTooLargeError,
+    ExperimentQuotaExceededError,
     PromptVersionNotFoundError,
     create_experiment,
     get_experiment_detail,
@@ -49,6 +51,17 @@ def create_experiment_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail="Конфликт прогонов эксперимента",
         ) from None
+    except ExperimentInputTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except ExperimentQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "3600"},
+        ) from exc
 
     return get_experiment_detail(db, experiment)
 
@@ -56,6 +69,7 @@ def create_experiment_endpoint(
 @router.get(
     "/{experiment_id}/report",
     response_model=ExperimentReportResponse,
+    dependencies=[Depends(require_engineer)],
 )
 def experiment_report_endpoint(
     experiment_id: int,
@@ -74,6 +88,7 @@ def experiment_report_endpoint(
 @router.get(
     "/{experiment_id}",
     response_model=ExperimentDetailResponse,
+    dependencies=[Depends(require_engineer)],
 )
 def get_experiment_endpoint(
     experiment_id: int,

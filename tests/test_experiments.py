@@ -28,6 +28,8 @@ from app.experiments.router import (
     get_experiment_endpoint,
 )
 from app.experiments.service import (
+    ExperimentInputTooLargeError,
+    ExperimentQuotaExceededError,
     PromptVersionNotFoundError,
     create_experiment,
     get_experiment_detail,
@@ -155,6 +157,93 @@ def test_experiment_create_rejects_unknown_provider() -> None:
 
 
 @pytest.mark.parametrize(
+    "overrides",
+    [
+        {"name": "   "},
+        {"description": "x" * 2_001},
+        {"scenario": {"blob": "x" * 32_001}},
+        {
+            "criteria": {
+                " ": {"evaluator": "contains_all", "terms": ["temperature"]},
+            },
+        },
+        {
+            "criteria": {
+                "blank-term": {"evaluator": "contains_all", "terms": [" "]},
+            },
+        },
+        {
+            "criteria": {
+                "long-term": {
+                    "evaluator": "contains_all",
+                    "terms": ["x" * 201],
+                },
+            },
+        },
+        {
+            "criteria": {
+                "too-many-terms": {
+                    "evaluator": "contains_all",
+                    "terms": [f"term-{index}" for index in range(21)],
+                },
+            },
+        },
+        {
+            "criteria": {
+                f"criterion-{index}": {
+                    "evaluator": "contains_all",
+                    "terms": ["ok"],
+                }
+                for index in range(21)
+            },
+        },
+        {
+            "runs": [
+                {"provider": "ollama", "model": f"model-{index}"} for index in range(11)
+            ],
+        },
+        {"unexpected": True},
+    ],
+)
+def test_experiment_create_rejects_unbounded_or_unknown_input(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        _payload(1, **overrides)
+
+
+def test_experiment_create_rejects_unknown_run_field() -> None:
+    with pytest.raises(ValidationError):
+        _payload(
+            1,
+            runs=[
+                {
+                    "provider": "ollama",
+                    "model": "model",
+                    "paramters": {"temperature": 1.5},
+                },
+            ],
+        )
+
+
+def test_experiment_create_rejects_criterion_names_equal_after_strip() -> None:
+    with pytest.raises(ValidationError, match="не должны повторяться"):
+        _payload(
+            1,
+            criteria={
+                "temperature": {
+                    "evaluator": "contains_all",
+                    "terms": ["temperature"],
+                },
+                " temperature ": {
+                    "evaluator": "contains_any",
+                    "terms": ["heat"],
+                },
+            },
+        )
+
+
+@pytest.mark.parametrize(
     "parameters",
     [
         {"temperature": -0.1},
@@ -194,6 +283,44 @@ def test_create_experiment_is_atomic_and_returns_pending_runs(
     assert all(run.evaluation is None for run in detail.runs)
 
 
+def test_experiment_attempts_are_ordered_by_attempt_number(
+    db_session: Session,
+) -> None:
+    prompt = _prompt(db_session)
+    experiment = create_experiment(
+        db_session,
+        _payload(
+            prompt.id,
+            runs=[{"provider": "ollama", "model": "model"}],
+        ),
+    )
+    run = db_session.scalar(
+        select(ExperimentRun).where(ExperimentRun.experiment_id == experiment.id),
+    )
+    assert run is not None
+
+    for attempt in (2, 1):
+        db_session.add(
+            LLMCall(
+                provider="ollama",
+                model="model",
+                experiment_run_id=run.id,
+                experiment_attempt=attempt,
+                request_messages=[{"role": "user", "content": "scenario"}],
+                parameters={"temperature": 0.0, "max_tokens": 32},
+                status="error",
+                error_type="timeout",
+                error_message="timeout",
+                latency_ms=10,
+            ),
+        )
+    db_session.commit()
+
+    detail = get_experiment_detail(db_session, experiment)
+
+    assert [call.experiment_attempt for call in detail.runs[0].attempts] == [1, 2]
+
+
 def test_create_experiment_rejects_missing_prompt(
     db_session: Session,
 ) -> None:
@@ -202,6 +329,72 @@ def test_create_experiment_rejects_missing_prompt(
 
     count = db_session.scalar(select(func.count()).select_from(Experiment))
     assert count == 0
+
+
+def test_create_experiment_rejects_combined_prompt_and_scenario_size(
+    db_session: Session,
+) -> None:
+    prompt = PromptVersion(
+        name="large-prompt",
+        version="v1",
+        content="p" * 40_000,
+    )
+    db_session.add(prompt)
+    db_session.commit()
+
+    with pytest.raises(ExperimentInputTooLargeError):
+        create_experiment(
+            db_session,
+            _payload(prompt.id, scenario={"blob": "s" * 30_000}),
+        )
+
+
+def test_create_experiment_enforces_active_queue_capacity(
+    db_session: Session,
+) -> None:
+    prompt = _prompt(db_session)
+    payload = _payload(
+        prompt.id,
+        runs=[{"provider": "ollama", "model": "model"}],
+    )
+    create_experiment(
+        db_session,
+        payload,
+        max_active_runs=1,
+        max_runs_per_hour=10,
+    )
+
+    with pytest.raises(ExperimentQuotaExceededError, match="заполнена"):
+        create_experiment(
+            db_session,
+            payload,
+            max_active_runs=1,
+            max_runs_per_hour=10,
+        )
+
+
+def test_create_experiment_enforces_hourly_run_quota(
+    db_session: Session,
+) -> None:
+    prompt = _prompt(db_session)
+    payload = _payload(
+        prompt.id,
+        runs=[{"provider": "ollama", "model": "model"}],
+    )
+    create_experiment(
+        db_session,
+        payload,
+        max_active_runs=10,
+        max_runs_per_hour=1,
+    )
+
+    with pytest.raises(ExperimentQuotaExceededError, match="почасовая"):
+        create_experiment(
+            db_session,
+            payload,
+            max_active_runs=10,
+            max_runs_per_hour=1,
+        )
 
 
 def test_create_endpoint_leaves_execution_to_worker(

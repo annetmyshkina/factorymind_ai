@@ -191,6 +191,7 @@ jobs:
       - name: Test worker concurrency and recovery
         run: >-
           uv run pytest
+          tests/test_experiment_quota_postgres.py
           tests/test_experiment_worker_postgres.py
           tests/test_notification_worker_postgres.py
           tests/test_telemetry_health_postgres.py

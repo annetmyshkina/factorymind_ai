@@ -1,5 +1,6 @@
 """Схемы API журнала вызовов LLM."""
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -7,6 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -16,6 +18,12 @@ MAX_LLM_MESSAGE_CHARS = 32_000
 MAX_LLM_PROMPT_CHARS = 64_000
 MAX_LLM_OUTPUT_TOKENS = 16_384
 MAX_PROMPT_VERSION_CHARS = 64_000
+MAX_EXPERIMENT_DESCRIPTION_CHARS = 2_000
+MAX_EXPERIMENT_SCENARIO_CHARS = 32_000
+MAX_EXPERIMENT_CRITERIA = 20
+MAX_EXPERIMENT_CRITERION_TERMS = 20
+MAX_EXPERIMENT_TERM_CHARS = 200
+MAX_EXPERIMENT_RUNS = 10
 
 
 class ChatMessageSchema(BaseModel):
@@ -169,8 +177,18 @@ class GenerationParameters(BaseModel):
     max_tokens: int | None = Field(default=None, gt=0, le=MAX_LLM_OUTPUT_TOKENS)
 
 
-CriterionTerm = Annotated[str, Field(min_length=1)]
-CriterionName = Annotated[str, Field(min_length=1, max_length=100)]
+CriterionTerm = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_EXPERIMENT_TERM_CHARS,
+    ),
+]
+CriterionName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+]
 
 
 class DeterministicCriterion(BaseModel):
@@ -179,12 +197,17 @@ class DeterministicCriterion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     evaluator: Literal["contains_all", "contains_any", "excludes_all"]
-    terms: list[CriterionTerm] = Field(min_length=1)
+    terms: list[CriterionTerm] = Field(
+        min_length=1,
+        max_length=MAX_EXPERIMENT_CRITERION_TERMS,
+    )
     case_sensitive: bool = False
 
 
 class ExperimentRunCreate(BaseModel):
     """Запрос на создание прогона эксперимента."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     provider: Literal["ollama", "compatible"] = Field(
         description="Имя провайдера",
@@ -203,6 +226,8 @@ class ExperimentRunCreate(BaseModel):
 class ExperimentCreate(BaseModel):
     """Атомарное создание эксперимента и набора его прогонов."""
 
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     name: str = Field(
         min_length=1,
         max_length=100,
@@ -210,6 +235,8 @@ class ExperimentCreate(BaseModel):
     )
     description: str | None = Field(
         default=None,
+        min_length=1,
+        max_length=MAX_EXPERIMENT_DESCRIPTION_CHARS,
         description="Описание эксперимента",
     )
     prompt_version_id: int = Field(
@@ -222,12 +249,46 @@ class ExperimentCreate(BaseModel):
     )
     criteria: dict[CriterionName, DeterministicCriterion] = Field(
         min_length=1,
+        max_length=MAX_EXPERIMENT_CRITERIA,
         description="Именованные критерии детерминированной оценки",
     )
     runs: list[ExperimentRunCreate] = Field(
         min_length=1,
+        max_length=MAX_EXPERIMENT_RUNS,
         description="Сравниваемые провайдеры и модели",
     )
+
+    @field_validator("criteria", mode="before")
+    @classmethod
+    def criterion_names_are_unambiguous(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        normalized: dict[object, object] = {}
+        for name, definition in value.items():
+            normalized_name = name.strip() if isinstance(name, str) else name
+            if normalized_name in normalized:
+                raise ValueError("Имена критериев не должны повторяться")
+            normalized[normalized_name] = definition
+        return normalized
+
+    @field_validator("scenario")
+    @classmethod
+    def scenario_size_is_bounded(cls, value: dict[str, object]) -> dict[str, object]:
+        try:
+            serialized = json.dumps(
+                value,
+                ensure_ascii=False,
+                sort_keys=True,
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Сценарий должен быть корректным JSON") from exc
+        if len(serialized) > MAX_EXPERIMENT_SCENARIO_CHARS:
+            raise ValueError(
+                f"Сценарий должен быть не больше "
+                f"{MAX_EXPERIMENT_SCENARIO_CHARS} символов",
+            )
+        return value
 
     @model_validator(mode="after")
     def runs_are_unique(self) -> "ExperimentCreate":

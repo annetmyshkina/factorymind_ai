@@ -212,6 +212,31 @@ def test_ai_journal_and_prompt_content_require_engineer(
         )
 
 
+def test_experiment_results_require_engineer(
+    unauthenticated_client: TestClient,
+    db_session: Session,
+) -> None:
+    viewer = _create_user(
+        db_session,
+        username="experiment-viewer",
+        role=UserRole.VIEWER,
+    )
+    engineer = _create_user(
+        db_session,
+        username="experiment-engineer",
+        role=UserRole.ENGINEER,
+    )
+
+    for path in ("/experiments/999", "/experiments/999/report"):
+        assert (
+            unauthenticated_client.get(path, headers=_bearer(viewer)).status_code == 403
+        )
+        assert (
+            unauthenticated_client.get(path, headers=_bearer(engineer)).status_code
+            == 404
+        )
+
+
 def test_operator_can_update_incident_but_cannot_create_monitoring_rule(
     client: TestClient,
     unauthenticated_client: TestClient,

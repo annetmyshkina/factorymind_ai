@@ -1,6 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.experiments.service import (
+    ExperimentInputTooLargeError,
+    ExperimentQuotaExceededError,
+)
+
 
 def _create_prompt(client: TestClient) -> int:
     response = client.post(
@@ -84,3 +89,30 @@ def test_experiment_api_rejects_duplicate_runs(client: TestClient) -> None:
     response = client.post("/experiments", json=payload)
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (ExperimentInputTooLargeError("too large"), 422),
+        (ExperimentQuotaExceededError("quota"), 429),
+    ],
+)
+def test_experiment_api_maps_capacity_errors(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    expected_status: int,
+) -> None:
+    prompt_id = _create_prompt(client)
+
+    def reject(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("app.experiments.router.create_experiment", reject)
+
+    response = client.post("/experiments", json=_payload(prompt_id))
+
+    assert response.status_code == expected_status
+    if expected_status == 429:
+        assert response.headers["retry-after"] == "3600"

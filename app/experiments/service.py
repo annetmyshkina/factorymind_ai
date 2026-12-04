@@ -1,6 +1,9 @@
 """Создание и чтение экспериментов."""
 
-from sqlalchemy import select
+import json
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -13,6 +16,7 @@ from app.ai.models import (
     PromptVersion,
 )
 from app.ai.schemas import (
+    MAX_LLM_PROMPT_CHARS,
     EvaluationResponse,
     EvaluationResultResponse,
     ExperimentCreate,
@@ -35,15 +39,85 @@ class ExperimentConflictError(ValueError):
     """Эксперимент нарушает ограничение уникальности."""
 
 
+class ExperimentInputTooLargeError(ValueError):
+    """Промпт и сценарий вместе превышают лимит LLM-входа."""
+
+
+class ExperimentQuotaExceededError(RuntimeError):
+    """Очередь или почасовая квота экспериментов исчерпана."""
+
+
+_EXPERIMENT_QUOTA_LOCK_KEY = 0x45585051  # "EXPQ" в пределах PostgreSQL int4
+
+
+def _lock_experiment_quota(db: Session) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _EXPERIMENT_QUOTA_LOCK_KEY},
+        )
+
+
+def _enforce_experiment_quota(
+    db: Session,
+    *,
+    requested_runs: int,
+    max_active_runs: int,
+    max_runs_per_hour: int,
+) -> None:
+    active_runs = db.scalar(
+        select(func.count())
+        .select_from(ExperimentRun)
+        .where(ExperimentRun.status.in_(("pending", "running"))),
+    )
+    if (active_runs or 0) + requested_runs > max_active_runs:
+        raise ExperimentQuotaExceededError(
+            "Очередь экспериментов заполнена",
+        )
+
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
+    recent_runs = db.scalar(
+        select(func.count())
+        .select_from(ExperimentRun)
+        .join(Experiment, Experiment.id == ExperimentRun.experiment_id)
+        .where(Experiment.created_at >= cutoff),
+    )
+    if (recent_runs or 0) + requested_runs > max_runs_per_hour:
+        raise ExperimentQuotaExceededError(
+            "Исчерпана почасовая квота прогонов",
+        )
+
+
 def create_experiment(
     db: Session,
     payload: ExperimentCreate,
     *,
     max_attempts: int = settings.experiment_max_attempts,
+    max_active_runs: int = settings.experiment_max_active_runs,
+    max_runs_per_hour: int = settings.experiment_max_runs_per_hour,
 ) -> Experiment:
     """Атомарно создаёт эксперимент и все запрошенные прогоны."""
-    if db.get(PromptVersion, payload.prompt_version_id) is None:
+    prompt = db.get(PromptVersion, payload.prompt_version_id)
+    if prompt is None:
         raise PromptVersionNotFoundError
+    scenario_text = json.dumps(
+        payload.scenario,
+        ensure_ascii=False,
+        sort_keys=True,
+        allow_nan=False,
+    )
+    if len(prompt.content) + len(scenario_text) > MAX_LLM_PROMPT_CHARS:
+        raise ExperimentInputTooLargeError(
+            "Суммарный текст промпта и сценария слишком велик",
+        )
+
+    _lock_experiment_quota(db)
+    _enforce_experiment_quota(
+        db,
+        requested_runs=len(payload.runs),
+        max_active_runs=max_active_runs,
+        max_runs_per_hour=max_runs_per_hour,
+    )
 
     experiment = Experiment(
         name=payload.name,
@@ -111,7 +185,10 @@ def get_experiment_detail(
         for call in db.scalars(
             select(LLMCall)
             .where(LLMCall.experiment_run_id.in_(run_ids))
-            .order_by(LLMCall.id),
+            .order_by(
+                LLMCall.experiment_attempt.asc().nulls_last(),
+                LLMCall.id,
+            ),
         ):
             if call.experiment_run_id is not None:
                 calls_by_run[call.experiment_run_id].append(call)

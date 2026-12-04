@@ -53,8 +53,10 @@ class Settings(BaseSettings):
     llm_api_max_concurrent_calls: int = Field(default=2, gt=0, le=100)
     experiment_worker_lease_seconds: int = Field(default=120, gt=0)
     experiment_worker_poll_seconds: float = Field(default=1.0, gt=0)
-    experiment_max_attempts: int = Field(default=3, gt=0)
+    experiment_max_attempts: int = Field(default=3, gt=0, le=10)
     experiment_retry_base_seconds: int = Field(default=5, gt=0)
+    experiment_max_active_runs: int = Field(default=100, gt=0, le=10_000)
+    experiment_max_runs_per_hour: int = Field(default=50, gt=0, le=10_000)
     experiment_worker_metrics_host: str = "127.0.0.1"
     experiment_worker_metrics_port: int = Field(default=9101, ge=1, le=65535)
 
