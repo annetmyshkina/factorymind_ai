@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import select
 
 from app.ai.contracts import ChatMessage, LLMResponse, LLMUsage
-from app.ai.errors import LLMResponseError, LLMTimeoutError
+from app.ai.errors import LLMResponseError, LLMTimeoutError, UnexpectedLLMCallError
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
 from app.ai.service import execute_call
@@ -142,7 +142,7 @@ def test_execute_call_saves_response_error(db_session) -> None:
 def test_execute_call_rejects_unexpected_error(db_session) -> None:
     provider = FakeProvider(error=RuntimeError("boom"))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(UnexpectedLLMCallError) as exc_info:
         execute_call(db_session, provider, MESSAGES)
 
     saved = db_session.scalar(select(LLMCall))
@@ -151,3 +151,4 @@ def test_execute_call_rejects_unexpected_error(db_session) -> None:
     assert saved.error_type == "unexpected_error"
     assert saved.error_message == ("Непредвиденная ошибка при вызове LLM-провайдера")
     assert "boom" not in saved.error_message
+    assert exc_info.value.call_id == saved.id

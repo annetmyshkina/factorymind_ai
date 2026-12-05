@@ -193,7 +193,10 @@ def test_create_call_closes_provider_after_unexpected_error(
     provider = FakeProvider(error=RuntimeError("unexpected"))
     _patch_provider(monkeypatch, provider)
 
-    with pytest.raises(RuntimeError, match="unexpected"):
+    with pytest.raises(
+        RuntimeError,
+        match="Непредвиденная ошибка при вызове LLM-провайдера",
+    ):
         create_call(
             LLMCallCreate.model_validate(_payload()),
             admin_user,

@@ -7,7 +7,7 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.ai.contracts import ChatMessage
-from app.ai.errors import LLMProviderError
+from app.ai.errors import LLMProviderError, UnexpectedLLMCallError
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
 from app.observability.metrics import observe_llm_call
@@ -98,9 +98,11 @@ def execute_call(
             error_message="Непредвиденная ошибка при вызове LLM-провайдера",
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
+        call_id: int | None = None
         try:
             db.add(call)
             db.commit()
+            call_id = call.id
             observe_llm_call(
                 provider=call.provider,
                 status=call.status,
@@ -119,7 +121,7 @@ def execute_call(
                 "llm_call_unexpected_error_persistence_failed",
                 provider=provider.name,
             )
-        raise
+        raise UnexpectedLLMCallError(call_id) from None
 
     call = LLMCall(
         provider=response.provider,

@@ -1,9 +1,11 @@
 """PostgreSQL-backed очередь и выполнение прогонов экспериментов."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Event, Thread
 from uuid import UUID, uuid4
 
 import structlog
@@ -11,7 +13,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.ai.contracts import ChatMessage
-from app.ai.errors import ProviderNotConfiguredError, UnknownProviderError
+from app.ai.errors import (
+    ProviderNotConfiguredError,
+    UnexpectedLLMCallError,
+    UnknownProviderError,
+)
 from app.ai.models import Experiment, ExperimentRun, LLMCall, PromptVersion
 from app.ai.providers.base import LLMProvider
 from app.ai.providers.factory import build_provider
@@ -30,6 +36,8 @@ logger = structlog.get_logger(__name__)
 ProviderFactory = Callable[..., LLMProvider]
 SessionFactory = Callable[[], Session]
 RETRYABLE_ERROR_TYPES = frozenset({"provider_error", "timeout", "rate_limit"})
+LEASE_RECOVERY_BATCH_SIZE = 100
+UNEXPECTED_ATTEMPT_ERROR = "Непредвиденная ошибка при выполнении попытки"
 
 
 @dataclass(frozen=True)
@@ -143,6 +151,7 @@ def recover_expired_runs(db: Session) -> int:
                 ExperimentRun.lease_expires_at <= func.now(),
             )
             .order_by(ExperimentRun.id)
+            .limit(LEASE_RECOVERY_BATCH_SIZE)
             .with_for_update(skip_locked=True),
         ),
     )
@@ -171,6 +180,71 @@ def recover_expired_runs(db: Session) -> int:
             EXPERIMENT_LEASE_RECOVERIES.labels(outcome=outcome).inc(count)
     logger.warning("experiment_leases_recovered", count=len(runs))
     return len(runs)
+
+
+def renew_run_lease(
+    db: Session,
+    claim: ClaimedRun,
+    *,
+    lease_seconds: int,
+) -> bool:
+    """Продлевает только ещё действующий lease его текущего владельца."""
+    run = _owned_run(db, claim)
+    if run is None:
+        db.rollback()
+        return False
+
+    run.lease_expires_at = _database_now(db) + timedelta(seconds=lease_seconds)
+    db.commit()
+    return True
+
+
+@contextmanager
+def _lease_heartbeat(
+    session_factory: SessionFactory,
+    claim: ClaimedRun,
+    *,
+    lease_seconds: int,
+) -> Iterator[None]:
+    """Поддерживает lease короткими транзакциями, пока выполняется внешний вызов."""
+    stop_event = Event()
+    interval = max(0.1, min(30.0, lease_seconds / 3))
+
+    def heartbeat() -> None:
+        while not stop_event.wait(interval):
+            try:
+                with session_factory() as db:
+                    renewed = renew_run_lease(
+                        db,
+                        claim,
+                        lease_seconds=lease_seconds,
+                    )
+            except Exception as exc:
+                logger.error(
+                    "experiment_lease_renewal_failed",
+                    experiment_run_id=claim.run_id,
+                    error_type=type(exc).__name__,
+                )
+                continue
+            if not renewed:
+                logger.warning(
+                    "experiment_lease_renewal_rejected",
+                    experiment_run_id=claim.run_id,
+                    worker_id=claim.worker_id,
+                )
+                return
+
+    thread = Thread(
+        target=heartbeat,
+        name=f"experiment-lease-{claim.run_id}",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        thread.join(timeout=interval + 1)
 
 
 def _load_run_input(db: Session, claim: ClaimedRun) -> RunInput | None:
@@ -344,11 +418,16 @@ def execute_claimed_run(
         with session_factory() as db:
             run_input = _load_run_input(db, claim)
     except Exception as exc:
+        logger.error(
+            "experiment_input_load_failed",
+            experiment_run_id=claim.run_id,
+            error_type=type(exc).__name__,
+        )
         with session_factory() as db:
             return _finalize_failure(
                 db,
                 claim,
-                message=str(exc),
+                message=UNEXPECTED_ATTEMPT_ERROR,
                 retryable=False,
                 retry_base_seconds=provider_settings.experiment_retry_base_seconds,
             )
@@ -362,18 +441,23 @@ def execute_claimed_run(
             provider_settings,
             model=run_input.model,
         )
-        with session_factory() as db:
-            call = execute_call(
-                db,
-                provider,
-                run_input.messages,
-                temperature=run_input.temperature,
-                max_tokens=run_input.max_tokens,
-                prompt_version=run_input.prompt_version,
-                experiment_run_id=claim.run_id,
-                experiment_attempt=claim.attempt,
-                lease_token=claim.lease_token,
-            )
+        with _lease_heartbeat(
+            session_factory,
+            claim,
+            lease_seconds=provider_settings.experiment_worker_lease_seconds,
+        ):
+            with session_factory() as db:
+                call = execute_call(
+                    db,
+                    provider,
+                    run_input.messages,
+                    temperature=run_input.temperature,
+                    max_tokens=run_input.max_tokens,
+                    prompt_version=run_input.prompt_version,
+                    experiment_run_id=claim.run_id,
+                    experiment_attempt=claim.attempt,
+                    lease_token=claim.lease_token,
+                )
         if call.status == "success":
             with session_factory() as db:
                 return _finalize_success(
@@ -400,17 +484,34 @@ def execute_claimed_run(
                 retryable=False,
                 retry_base_seconds=provider_settings.experiment_retry_base_seconds,
             )
-    except Exception as exc:
-        logger.exception(
+    except UnexpectedLLMCallError as exc:
+        logger.error(
             "experiment_attempt_unexpected_error",
             experiment_run_id=claim.run_id,
             attempt=claim.attempt,
+            error_type=type(exc).__name__,
         )
         with session_factory() as db:
             return _finalize_failure(
                 db,
                 claim,
-                message=str(exc),
+                message=UNEXPECTED_ATTEMPT_ERROR,
+                retryable=True,
+                retry_base_seconds=provider_settings.experiment_retry_base_seconds,
+                call_id=exc.call_id,
+            )
+    except Exception as exc:
+        logger.error(
+            "experiment_attempt_unexpected_error",
+            experiment_run_id=claim.run_id,
+            attempt=claim.attempt,
+            error_type=type(exc).__name__,
+        )
+        with session_factory() as db:
+            return _finalize_failure(
+                db,
+                claim,
+                message=UNEXPECTED_ATTEMPT_ERROR,
                 retryable=True,
                 retry_base_seconds=provider_settings.experiment_retry_base_seconds,
             )
@@ -418,10 +519,11 @@ def execute_claimed_run(
         if provider is not None:
             try:
                 provider.close()
-            except Exception:
-                logger.exception(
+            except Exception as exc:
+                logger.error(
                     "experiment_provider_close_failed",
                     experiment_run_id=claim.run_id,
+                    error_type=type(exc).__name__,
                 )
 
 

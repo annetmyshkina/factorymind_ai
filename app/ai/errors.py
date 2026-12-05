@@ -48,3 +48,11 @@ class ProviderNotConfiguredError(ValueError):
 
 class ModelNotAllowedError(ValueError):
     """Модель не входит в разрешённый набор."""
+
+
+class UnexpectedLLMCallError(RuntimeError):
+    """Неожиданный сбой LLM-вызова с ID безопасно сохранённой записи."""
+
+    def __init__(self, call_id: int | None) -> None:
+        super().__init__("Непредвиденная ошибка при вызове LLM-провайдера")
+        self.call_id = call_id

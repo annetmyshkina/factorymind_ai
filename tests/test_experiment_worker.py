@@ -26,6 +26,7 @@ from app.experiments.queue import (
     claim_next_run,
     execute_claimed_run,
     recover_expired_runs,
+    renew_run_lease,
     update_queue_metrics,
 )
 from app.experiments.service import create_experiment, get_experiment_detail
@@ -187,6 +188,119 @@ def test_non_retryable_response_error_fails_immediately(db_session: Session) -> 
     assert saved.next_retry_at is None
 
 
+def test_unexpected_error_keeps_safe_final_call(db_session: Session) -> None:
+    run = _run(db_session, max_attempts=1)
+    factory = _factory(db_session)
+    with factory() as db:
+        claim = claim_next_run(db, "worker-a", lease_seconds=120)
+    assert claim is not None
+
+    assert execute_claimed_run(
+        factory,
+        claim,
+        provider_factory=lambda *args, **kwargs: FakeProvider(
+            RuntimeError("secret database details"),
+        ),
+        provider_settings=_settings(),
+    )
+
+    db_session.expire_all()
+    saved = db_session.get(ExperimentRun, run.id)
+    call = db_session.scalar(select(LLMCall))
+    assert saved is not None
+    assert call is not None
+    assert saved.status == "failed"
+    assert saved.final_call_id == call.id
+    assert saved.error == "Непредвиденная ошибка при выполнении попытки"
+    assert "secret" not in saved.error
+
+
+def test_lease_can_only_be_renewed_by_current_owner(db_session: Session) -> None:
+    run = _run(db_session)
+    factory = _factory(db_session)
+    with factory() as db:
+        claim = claim_next_run(db, "worker-a", lease_seconds=120)
+    assert claim is not None
+
+    with factory() as db:
+        before = db.get(ExperimentRun, run.id)
+        assert before is not None
+        original_expiry = before.lease_expires_at
+        assert original_expiry is not None
+        assert renew_run_lease(db, claim, lease_seconds=240)
+
+    with factory() as db:
+        renewed = db.get(ExperimentRun, run.id)
+        assert renewed is not None
+        assert renewed.lease_expires_at is not None
+        assert renewed.lease_expires_at > original_expiry
+        renewed.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+        assert not renew_run_lease(db, claim, lease_seconds=240)
+
+
+def test_long_provider_call_renews_lease(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run(db_session)
+    factory = _factory(db_session)
+    with factory() as db:
+        claim = claim_next_run(db, "worker-a", lease_seconds=1)
+    assert claim is not None
+    renewed = Event()
+    original_renew = queue.renew_run_lease
+
+    def tracked_renew(
+        db: Session,
+        current_claim: ClaimedRun,
+        *,
+        lease_seconds: int,
+    ) -> bool:
+        result = original_renew(
+            db,
+            current_claim,
+            lease_seconds=lease_seconds,
+        )
+        renewed.set()
+        return result
+
+    class SlowProvider(FakeProvider):
+        def chat(
+            self,
+            messages: list[ChatMessage],
+            *,
+            model: str | None = None,
+            temperature: float = 0.0,
+            max_tokens: int | None = None,
+        ) -> LLMResponse:
+            assert renewed.wait(timeout=2)
+            return super().chat(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
+    monkeypatch.setattr(queue, "renew_run_lease", tracked_renew)
+
+    assert execute_claimed_run(
+        factory,
+        claim,
+        provider_factory=lambda *args, **kwargs: SlowProvider(),
+        provider_settings=_settings(
+            llm_timeout_seconds=0.1,
+            experiment_worker_lease_seconds=1,
+        ),
+    )
+
+    db_session.expire_all()
+    completed = db_session.get(ExperimentRun, run.id)
+    assert completed is not None
+    assert completed.status == "completed"
+    assert renewed.is_set()
+
+
 def test_recovery_requeues_then_fails_expired_lease(db_session: Session) -> None:
     run = _run(db_session, max_attempts=2)
     factory = _factory(db_session)
@@ -223,6 +337,45 @@ def test_recovery_requeues_then_fails_expired_lease(db_session: Session) -> None
     assert failed.status == "failed"
     assert failed.attempt_count == 2
     assert failed.finished_at is not None
+
+
+def test_recovery_limits_locked_batch(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_run = _run(db_session)
+    second_run = ExperimentRun(
+        experiment_id=first_run.experiment_id,
+        provider="compatible",
+        model="worker-model-2",
+        parameters={},
+    )
+    db_session.add(second_run)
+    db_session.commit()
+    factory = _factory(db_session)
+
+    with factory() as db:
+        first_claim = claim_next_run(db, "worker-a", lease_seconds=120)
+        second_claim = claim_next_run(db, "worker-b", lease_seconds=120)
+        assert first_claim is not None
+        assert second_claim is not None
+        for run_id in (first_claim.run_id, second_claim.run_id):
+            claimed = db.get(ExperimentRun, run_id)
+            assert claimed is not None
+            claimed.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+
+    monkeypatch.setattr(queue, "LEASE_RECOVERY_BATCH_SIZE", 1)
+    with factory() as db:
+        assert recover_expired_runs(db) == 1
+
+    db_session.expire_all()
+    statuses = list(
+        db_session.scalars(
+            select(ExperimentRun.status).order_by(ExperimentRun.id),
+        ),
+    )
+    assert statuses == ["pending", "running"]
 
 
 def test_expired_lease_cannot_finalize_stale_result(db_session: Session) -> None:
@@ -387,7 +540,7 @@ def test_evaluation_save_error_rolls_back_partial_result(
     assert saved is not None
     assert saved.status == "pending"
     assert saved.final_call_id is None
-    assert saved.error == "evaluation storage failed"
+    assert saved.error == "Непредвиденная ошибка при выполнении попытки"
     assert db_session.scalar(select(Evaluation)) is None
     assert db_session.scalar(select(EvaluationResult)) is None
     call = db_session.scalar(select(LLMCall))
