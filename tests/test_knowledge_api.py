@@ -1,4 +1,9 @@
+import asyncio
+
 from fastapi.testclient import TestClient
+
+from app.core.middleware import RequestBodyLimitMiddleware
+from app.knowledge.service import MAX_KNOWLEDGE_UPLOAD_BODY_BYTES
 
 
 def _create_document(client: TestClient) -> dict:
@@ -117,6 +122,78 @@ def test_knowledge_api_rejects_invalid_and_duplicate_files(
     assert duplicate.status_code == 409
 
 
+def test_knowledge_upload_body_is_limited_before_multipart_parsing(
+    client: TestClient,
+) -> None:
+    document = _create_document(client)
+
+    response = client.post(
+        f"/knowledge/documents/{document['id']}/versions",
+        data={"version": "oversized"},
+        files={
+            "file": (
+                "manual.txt",
+                b"x" * (MAX_KNOWLEDGE_UPLOAD_BODY_BYTES + 1),
+                "text/plain",
+            ),
+        },
+    )
+
+    assert response.status_code == 413
+
+
+def test_chunked_knowledge_upload_is_stopped_without_content_length() -> None:
+    sent: list[dict] = []
+    messages = iter(
+        [
+            {"type": "http.request", "body": b"1234", "more_body": True},
+            {"type": "http.request", "body": b"5678", "more_body": False},
+        ],
+    )
+
+    async def inner_app(scope, receive, send) -> None:
+        del scope, send
+        while (await receive()).get("more_body", False):
+            pass
+
+    async def receive() -> dict:
+        return next(messages)
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    middleware = RequestBodyLimitMiddleware(
+        inner_app,
+        max_body_bytes=5,
+        path_prefix="/knowledge/documents/",
+        path_suffix="/versions",
+    )
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/knowledge/documents/1/versions",
+        "headers": [],
+    }
+
+    asyncio.run(middleware(scope, receive, send))
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+
+
+def test_knowledge_upload_rejects_nul_text(client: TestClient) -> None:
+    document = _create_document(client)
+
+    response = client.post(
+        f"/knowledge/documents/{document['id']}/versions",
+        data={"version": "v1"},
+        files={"file": ("manual.txt", b"valid\x00text", "text/plain")},
+    )
+
+    assert response.status_code == 422
+    assert "NUL" in response.json()["detail"]
+
+
 def test_knowledge_api_returns_not_found(client: TestClient) -> None:
     assert client.get("/knowledge/documents/999").status_code == 404
     assert client.get("/knowledge/versions/999/download").status_code == 404
@@ -131,6 +208,12 @@ def test_knowledge_api_returns_not_found(client: TestClient) -> None:
         files={"file": ("manual.txt", b"content", "text/plain")},
     )
     assert upload.status_code == 404
+    invalid_upload = client.post(
+        "/knowledge/documents/999/versions",
+        data={"version": "v1"},
+        files={"file": ("manual.pdf", b"not a pdf", "application/pdf")},
+    )
+    assert invalid_upload.status_code == 404
     response = client.post(
         "/knowledge/versions/999/applicability",
         json={"equipment_type": "cooling_unit"},

@@ -8,8 +8,9 @@ from app.auth.service import ensure_bootstrap_admin
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import RequestBodyLimitMiddleware, RequestContextMiddleware
 from app.frontend import mount_frontend
+from app.knowledge.service import MAX_KNOWLEDGE_UPLOAD_BODY_BYTES
 from app.telemetry.mqtt.client import MQTTSubscriber
 
 configure_logging()
@@ -61,5 +62,11 @@ app = FastAPI(
 )
 
 app.add_middleware(RequestContextMiddleware)
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_body_bytes=MAX_KNOWLEDGE_UPLOAD_BODY_BYTES,
+    path_prefix="/knowledge/documents/",
+    path_suffix="/versions",
+)
 app.include_router(api_router)
 mount_frontend(app)

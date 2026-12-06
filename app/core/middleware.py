@@ -2,6 +2,7 @@ import time
 import uuid
 
 import structlog
+from starlette.responses import JSONResponse
 
 from app.observability.metrics import observe_http_request
 
@@ -9,6 +10,75 @@ logger = structlog.get_logger(__name__)
 
 REQUEST_ID_HEADER = "x-request-id"
 _MAX_REQUEST_ID_LEN = 64
+
+
+class RequestBodyTooLargeError(Exception):
+    """Внутренний сигнал об остановке чтения слишком большого request body."""
+
+
+class RequestBodyLimitMiddleware:
+    """Ограничивает body выбранного маршрута до multipart parsing."""
+
+    def __init__(
+        self,
+        app,
+        *,
+        max_body_bytes: int,
+        path_prefix: str,
+        path_suffix: str,
+    ) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+        self.path_prefix = path_prefix
+        self.path_suffix = path_suffix
+
+    def _applies(self, scope: dict) -> bool:
+        path = scope.get("path", "")
+        return (
+            scope.get("type") == "http"
+            and scope.get("method") == "POST"
+            and path.startswith(self.path_prefix)
+            and path.endswith(self.path_suffix)
+        )
+
+    async def __call__(self, scope, receive, send) -> None:
+        if not self._applies(scope):
+            await self.app(scope, receive, send)
+            return
+
+        content_length = _get_header(scope, b"content-length")
+        if content_length is not None:
+            try:
+                declared_size = int(content_length)
+            except ValueError:
+                declared_size = 0
+            if declared_size > self.max_body_bytes:
+                await self._reject(scope, receive, send)
+                return
+
+        received_size = 0
+
+        async def limited_receive():
+            nonlocal received_size
+            message = await receive()
+            if message["type"] == "http.request":
+                received_size += len(message.get("body", b""))
+                if received_size > self.max_body_bytes:
+                    raise RequestBodyTooLargeError
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except RequestBodyTooLargeError:
+            await self._reject(scope, receive, send)
+
+    @staticmethod
+    async def _reject(scope, receive, send) -> None:
+        response = JSONResponse(
+            {"detail": "Размер запроса превышает допустимый лимит"},
+            status_code=413,
+        )
+        await response(scope, receive, send)
 
 
 def _get_header(scope: dict, name: bytes) -> str | None:

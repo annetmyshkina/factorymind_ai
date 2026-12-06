@@ -10,6 +10,7 @@ from app.knowledge.models import KnowledgeDocumentChunk
 from app.knowledge.processing import (
     CHUNK_OVERLAP_CHARS,
     MAX_CHUNK_CHARS,
+    MAX_PDF_PAGE_STREAM_BYTES,
     DocumentProcessingError,
     ExtractedSection,
     build_chunks,
@@ -161,3 +162,37 @@ def test_scanned_pdf_is_marked_failed_without_partial_chunks(
         select(func.count()).select_from(KnowledgeDocumentChunk),
     )
     assert chunk_count == 0
+
+
+def test_compressed_pdf_stream_is_limited_before_full_decompression(
+    db_session: Session,
+) -> None:
+    output = BytesIO()
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+    stream = DecodedStreamObject()
+    stream.set_data(b"A" * (MAX_PDF_PAGE_STREAM_BYTES + 1))
+    page[NameObject("/Contents")] = writer._add_object(stream.flate_encode())
+    writer.write(output)
+    document = create_document(
+        db_session,
+        KnowledgeDocumentCreate(
+            title="Compressed stream PDF",
+            document_type="operation_manual",
+            source_name="Security test",
+        ),
+    )
+    version = add_document_version(
+        db_session,
+        document.id,
+        version="compressed-1",
+        filename="compressed.pdf",
+        mime_type="application/pdf",
+        content=output.getvalue(),
+    )
+
+    with pytest.raises(DocumentProcessingError, match="прочитать PDF"):
+        process_document_version(db_session, version.id)
+
+    db_session.refresh(version)
+    assert version.status == "failed"

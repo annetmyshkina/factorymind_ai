@@ -18,6 +18,7 @@ from app.incidents.analysis import (
 )
 from app.incidents.models import Incident, IncidentAnalysisSource
 from app.incidents.service import create_incident
+from app.knowledge import service as knowledge_service
 from app.knowledge.models import KnowledgeDocument, KnowledgeDocumentVersion
 from app.knowledge.processing import process_document_version
 from app.knowledge.retrieval import search_knowledge
@@ -26,6 +27,7 @@ from app.knowledge.schemas import (
     KnowledgeDocumentCreate,
 )
 from app.knowledge.service import (
+    KnowledgeQuotaExceededError,
     add_applicability,
     add_document_version,
     create_document,
@@ -128,6 +130,75 @@ def test_parallel_version_uploads_leave_one_current_version() -> None:
             if document is not None:
                 db.delete(document)
                 db.commit()
+
+
+def test_parallel_uploads_respect_total_storage_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert engine.dialect.name == "postgresql"
+    suffix = uuid4().hex
+    content = f"quota-{suffix}".encode()
+    with SessionLocal() as db:
+        stored_bytes = db.scalar(
+            select(
+                func.coalesce(func.sum(KnowledgeDocumentVersion.size_bytes), 0),
+            ),
+        )
+        documents = [
+            create_document(
+                db,
+                KnowledgeDocumentCreate(
+                    title=f"Quota manual {suffix}-{index}",
+                    document_type="operation_manual",
+                    source_name="PostgreSQL integration test",
+                ),
+            )
+            for index in range(2)
+        ]
+        document_ids = [document.id for document in documents]
+
+    monkeypatch.setattr(
+        knowledge_service,
+        "MAX_KNOWLEDGE_STORAGE_BYTES",
+        int(stored_bytes or 0) + len(content),
+    )
+    barrier = Barrier(2)
+
+    def upload(document_id: int) -> str:
+        with SessionLocal() as db:
+            barrier.wait(timeout=5)
+            try:
+                add_document_version(
+                    db,
+                    document_id,
+                    version="v1",
+                    filename="quota.txt",
+                    mime_type="text/plain",
+                    content=content,
+                )
+            except KnowledgeQuotaExceededError:
+                return "quota"
+            return "stored"
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = [
+                future.result(timeout=10)
+                for future in (
+                    executor.submit(upload, document_ids[0]),
+                    executor.submit(upload, document_ids[1]),
+                )
+            ]
+
+        assert sorted(outcomes) == ["quota", "stored"]
+    finally:
+        with SessionLocal() as db:
+            db.execute(
+                delete(KnowledgeDocument).where(
+                    KnowledgeDocument.id.in_(document_ids),
+                ),
+            )
+            db.commit()
 
 
 def test_postgresql_full_text_search_filters_by_applicability() -> None:

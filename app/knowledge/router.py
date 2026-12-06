@@ -24,6 +24,7 @@ from app.knowledge.models import (
     KnowledgeDocumentVersion,
 )
 from app.knowledge.processing import (
+    DocumentProcessingBusyError,
     DocumentProcessingError,
     process_document_version,
 )
@@ -51,9 +52,11 @@ from app.knowledge.service import (
     KnowledgeDocumentVersionNotFoundError,
     KnowledgeEquipmentNotFoundError,
     KnowledgeEquipmentTypeNotFoundError,
+    KnowledgeQuotaExceededError,
     add_applicability,
     add_document_version,
     create_document,
+    document_exists,
     get_document_detail,
     get_document_version,
     list_documents,
@@ -108,7 +111,13 @@ def create_document_endpoint(
     db: Session = Depends(get_db),
 ) -> KnowledgeDocument:
     """Создаёт карточку технического документа."""
-    return create_document(db, payload)
+    try:
+        return create_document(db, payload)
+    except KnowledgeQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
@@ -119,6 +128,8 @@ def list_documents_endpoint(
     document_type: DocumentType | None = None,
     language: Annotated[str | None, Query(min_length=2, max_length=10)] = None,
     equipment_id: Annotated[int | None, Query(gt=0)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     db: Session = Depends(get_db),
 ) -> list[KnowledgeDocument]:
     """Возвращает каталог с фильтрами и проверкой применимости."""
@@ -128,6 +139,8 @@ def list_documents_endpoint(
             document_type=document_type,
             language=language,
             equipment_id=equipment_id,
+            offset=offset,
+            limit=limit,
         )
     except KnowledgeEquipmentNotFoundError:
         raise HTTPException(
@@ -168,6 +181,11 @@ def upload_document_version_endpoint(
     db: Session = Depends(get_db),
 ) -> KnowledgeDocumentVersion:
     """Принимает PDF/TXT/Markdown размером не более 10 МБ."""
+    if not document_exists(db, document_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Документ не найден",
+        )
     content = file.file.read(MAX_DOCUMENT_SIZE_BYTES + 1)
     try:
         return add_document_version(
@@ -192,6 +210,11 @@ def upload_document_version_endpoint(
     except KnowledgeConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except KnowledgeQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
             detail=str(exc),
         ) from exc
 
@@ -253,6 +276,12 @@ def process_document_version_endpoint(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
+        ) from exc
+    except DocumentProcessingBusyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "5"},
         ) from exc
     return KnowledgeProcessingResponse(
         document_version_id=version.id,

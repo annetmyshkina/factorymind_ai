@@ -2,10 +2,11 @@ from hashlib import sha256
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from app.equipment.models import Equipment
+from app.knowledge import service
 from app.knowledge.models import (
     KnowledgeDocumentApplicability,
     KnowledgeDocumentVersion,
@@ -20,6 +21,7 @@ from app.knowledge.service import (
     KnowledgeConflictError,
     KnowledgeEquipmentNotFoundError,
     KnowledgeEquipmentTypeNotFoundError,
+    KnowledgeQuotaExceededError,
     add_applicability,
     add_document_version,
     create_document,
@@ -181,6 +183,123 @@ def test_document_file_size_limit() -> None:
             "text/plain",
             b"x" * (MAX_DOCUMENT_SIZE_BYTES + 1),
         )
+
+
+def test_document_text_rejects_postgresql_nul() -> None:
+    with pytest.raises(InvalidKnowledgeFileError, match="NUL"):
+        validate_document_file(
+            "manual.txt",
+            "text/plain",
+            b"valid\x00text",
+        )
+    with pytest.raises(ValidationError, match="NUL"):
+        KnowledgeDocumentCreate(
+            title="Manual\x00hidden",
+            document_type="operation_manual",
+            source_name="Warehouse",
+        )
+
+
+def test_knowledge_storage_quotas_preserve_existing_data(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _document(db_session)
+    first = _text_version(db_session, document.id)
+    monkeypatch.setattr(service, "MAX_DOCUMENT_VERSIONS", 1)
+
+    with pytest.raises(KnowledgeQuotaExceededError, match="версий"):
+        _text_version(
+            db_session,
+            document.id,
+            version="v2",
+            content=b"new content",
+        )
+
+    db_session.expire_all()
+    saved = db_session.get(KnowledgeDocumentVersion, first.id)
+    assert saved is not None
+    assert saved.is_current is True
+
+
+def test_knowledge_total_storage_quota_applies_across_documents(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_document = _document(db_session)
+    first = _text_version(db_session, first_document.id)
+    second_document = create_document(
+        db_session,
+        KnowledgeDocumentCreate(
+            title="Second manual",
+            document_type="operation_manual",
+            source_name="Demo warehouse",
+        ),
+    )
+    monkeypatch.setattr(
+        service,
+        "MAX_KNOWLEDGE_STORAGE_BYTES",
+        first.size_bytes,
+    )
+
+    with pytest.raises(KnowledgeQuotaExceededError, match="хранилища"):
+        _text_version(db_session, second_document.id, content=b"another file")
+
+    assert list(db_session.scalars(select(KnowledgeDocumentVersion))) == [first]
+
+
+def test_document_detail_does_not_select_binary_content(db_session: Session) -> None:
+    document = _document(db_session)
+    _text_version(db_session, document.id)
+    statements: list[str] = []
+    engine = db_session.get_bind()
+
+    def capture_statement(
+        conn,
+        cursor,
+        statement: str,
+        parameters,
+        context,
+        executemany,
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_statement)
+    try:
+        db_session.expire_all()
+        detail = get_document_detail(db_session, document.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_statement)
+
+    assert detail.versions[0].version == "v1"
+    version_selects = [
+        statement
+        for statement in statements
+        if "FROM knowledge_document_versions" in statement
+    ]
+    assert version_selects
+    assert all(
+        "knowledge_document_versions.content" not in statement.split("FROM", 1)[0]
+        for statement in version_selects
+    )
+
+
+def test_catalog_is_paginated(db_session: Session) -> None:
+    first = _document(db_session)
+    second = create_document(
+        db_session,
+        KnowledgeDocumentCreate(
+            title="Second manual",
+            document_type="operation_manual",
+            source_name="Demo warehouse",
+        ),
+    )
+
+    page = list_documents(db_session, offset=1, limit=1)
+
+    assert [item.id for item in page] == [second.id]
+    assert first.id != second.id
 
 
 def test_applicability_requires_exactly_one_existing_target(

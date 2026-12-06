@@ -2,7 +2,14 @@
 
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 DocumentType = Literal[
     "operation_manual",
@@ -22,9 +29,16 @@ class KnowledgeDocumentCreate(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     document_type: DocumentType
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=4000)
     language: str = Field(default="ru", min_length=2, max_length=10)
     source_name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title", "description", "language", "source_name")
+    @classmethod
+    def reject_nul(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Текстовые поля не должны содержать NUL")
+        return value
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -68,7 +82,14 @@ class KnowledgeApplicabilityCreate(BaseModel):
 
     equipment_id: int | None = Field(default=None, gt=0)
     equipment_type: str | None = Field(default=None, min_length=1, max_length=100)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("equipment_type", "notes")
+    @classmethod
+    def reject_nul(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Текстовые поля не должны содержать NUL")
+        return value
 
     @model_validator(mode="after")
     def exactly_one_target(self) -> Self:
