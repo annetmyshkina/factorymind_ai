@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     telemetry_health_worker_poll_seconds: float = Field(default=5.0, gt=0)
 
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "llama3.1"
+    ollama_model: str = "qwen2.5:7b"
 
     compatible_base_url: str | None = None
     compatible_model: str | None = None
