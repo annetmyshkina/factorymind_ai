@@ -5,8 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.ai.errors import ProviderNotConfiguredError, UnknownProviderError
+from app.ai.errors import (
+    ModelNotAllowedError,
+    ProviderNotConfiguredError,
+    UnknownProviderError,
+)
+from app.ai.limits import LLMCallLimitError
 from app.ai.providers.factory import build_provider
+from app.ai.runtime import llm_call_limiter
 from app.auth.dependencies import (
     CurrentUser,
     require_authenticated,
@@ -17,6 +23,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.equipment.models import Equipment
 from app.incidents.analysis import (
+    IncidentAnalysisContextChangedError,
+    IncidentAnalysisContextTooLargeError,
     IncidentExperienceChangedError,
     IncidentForAnalysisNotFoundError,
     InvalidIncidentAnalysisResponseError,
@@ -318,6 +326,7 @@ def add_deviation(
 def create_incident_analysis(
     incident_id: int,
     payload: IncidentAnalysisCreate,
+    current_user: CurrentUser,
     db: Session = Depends(get_db),
 ) -> IncidentAnalysisResponse:
     """Создаёт версионированный анализ с проверяемыми RAG-источниками."""
@@ -339,37 +348,55 @@ def create_incident_analysis(
         return save_insufficient_analysis(db, prepared)
 
     try:
-        provider = build_provider(
-            payload.provider,
-            settings,
-            model=payload.model,
-        )
-    except UnknownProviderError as exc:
+        with llm_call_limiter.acquire(current_user.id):
+            try:
+                provider = build_provider(
+                    payload.provider,
+                    settings,
+                    model=payload.model,
+                )
+            except (UnknownProviderError, ModelNotAllowedError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from exc
+            except ProviderNotConfiguredError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=str(exc),
+                ) from exc
+
+            try:
+                call, analysis = execute_incident_analysis(db, provider, prepared)
+            finally:
+                try:
+                    provider.close()
+                except Exception:
+                    logger.error(
+                        "llm_provider_close_failed",
+                        provider=provider.name,
+                    )
+    except LLMCallLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "60"},
+        ) from exc
+    except IncidentAnalysisContextTooLargeError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
-        ) from exc
-
-    try:
-        call, analysis = execute_incident_analysis(db, provider, prepared)
     except InvalidIncidentAnalysisResponseError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"message": str(exc), "call_id": exc.call_id},
         ) from exc
-    except IncidentExperienceChangedError as exc:
+    except (IncidentExperienceChangedError, IncidentAnalysisContextChangedError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": str(exc), "call_id": exc.call_id},
         ) from exc
-    finally:
-        provider.close()
-
     if call.status == "error":
         status_code = (
             status.HTTP_504_GATEWAY_TIMEOUT

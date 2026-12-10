@@ -14,9 +14,10 @@ from app.ai.errors import (
     ProviderNotConfiguredError,
     UnknownProviderError,
 )
-from app.ai.limits import LLMCallLimiter, LLMCallLimitError
+from app.ai.limits import LLMCallLimitError
 from app.ai.models import LLMCall, PromptVersion
 from app.ai.providers.factory import build_provider
+from app.ai.runtime import llm_call_limiter
 from app.ai.schemas import (
     LLMCallCreate,
     LLMCallResponse,
@@ -40,10 +41,6 @@ router = APIRouter(
 )
 
 logger = structlog.get_logger(__name__)
-llm_call_limiter = LLMCallLimiter(
-    calls_per_minute=settings.llm_api_calls_per_minute,
-    max_concurrent_calls=settings.llm_api_max_concurrent_calls,
-)
 
 
 @router.post(

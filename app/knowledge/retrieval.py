@@ -4,7 +4,7 @@ import re
 from collections import Counter
 
 from sqlalchemy import exists, func, literal_column, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.equipment.models import Equipment
 from app.knowledge.models import (
@@ -54,6 +54,7 @@ def _base_retrieval_statement(equipment: Equipment):
             KnowledgeDocumentVersion.is_current.is_(True),
             applicable,
         )
+        .options(defer(KnowledgeDocumentVersion.content))
     )
 
 

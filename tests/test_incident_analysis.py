@@ -2,15 +2,17 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.contracts import ChatMessage, LLMResponse, LLMUsage
-from app.ai.errors import LLMTimeoutError
+from app.ai.errors import LLMTimeoutError, ModelNotAllowedError
+from app.ai.limits import LLMCallLimiter
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
 from app.incidents.analysis import (
     HUMAN_REVIEW_WARNING,
+    IncidentAnalysisContextChangedError,
     IncidentExperienceChangedError,
     execute_incident_analysis,
     prepare_incident_analysis,
@@ -20,6 +22,7 @@ from app.incidents.models import (
     IncidentAnalysisExperience,
     IncidentAnalysisSource,
 )
+from app.knowledge.models import KnowledgeDocumentVersion
 from app.knowledge.processing import process_document_version
 from app.knowledge.schemas import (
     KnowledgeApplicabilityCreate,
@@ -34,6 +37,15 @@ from app.monitoring.models import EquipmentDeviation
 from app.telemetry.models import EquipmentTelemetry
 
 
+@pytest.fixture(autouse=True)
+def isolated_analysis_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не переносит production rate-limit между независимыми тестами."""
+    monkeypatch.setattr(
+        "app.incidents.router.llm_call_limiter",
+        LLMCallLimiter(calls_per_minute=10_000, max_concurrent_calls=10),
+    )
+
+
 class FakeProvider(LLMProvider):
     name = "compatible"
     model = "fake-model"
@@ -43,9 +55,11 @@ class FakeProvider(LLMProvider):
         *,
         content: str | None = None,
         error: Exception | None = None,
+        close_error: Exception | None = None,
     ) -> None:
         self.content = content
         self.error = error
+        self.close_error = close_error
         self.calls: list[list[ChatMessage]] = []
         self.closed = False
 
@@ -71,6 +85,8 @@ class FakeProvider(LLMProvider):
 
     def close(self) -> None:
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
 
 
 def _create_incident(client: TestClient, equipment_id: int) -> dict:
@@ -567,3 +583,265 @@ def test_analysis_endpoints_validate_incident_and_payload(
     invalid = _payload()
     invalid["query"] = "x"
     assert client.post("/incidents/999/analyses", json=invalid).status_code == 422
+
+
+def test_stale_document_source_cannot_be_saved(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    prepared = prepare_incident_analysis(
+        db_session,
+        incident_id=incident["id"],
+        query="давление масла",
+        max_sources=5,
+    )
+    version = db_session.get(
+        KnowledgeDocumentVersion,
+        prepared.sources[0].document_version_id,
+    )
+    assert version is not None
+    version.is_current = False
+    db_session.commit()
+
+    provider = FakeProvider(content=_analysis_json(chunk_id))
+    with pytest.raises(IncidentAnalysisContextChangedError):
+        execute_incident_analysis(db_session, provider, prepared)
+
+    assert db_session.scalar(select(LLMCall)) is not None
+    assert db_session.scalar(select(IncidentAnalysis)) is None
+
+
+@pytest.mark.parametrize("citation_id", ["1", True, 1.0])
+def test_analysis_rejects_non_integer_citation_ids(
+    citation_id: object,
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    response_payload = json.loads(_analysis_json(chunk_id))
+    response_payload["possible_causes"][0]["source_chunk_ids"] = [citation_id]
+    provider = FakeProvider(content=json.dumps(response_payload, ensure_ascii=False))
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert response.status_code == 502
+    assert "структуре анализа" in response.json()["detail"]["message"]
+    assert db_session.get(LLMCall, response.json()["detail"]["call_id"]) is not None
+    assert db_session.scalar(select(IncidentAnalysis)) is None
+
+
+def test_analysis_rejects_safety_bypass_recommendation(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    response_payload = json.loads(_analysis_json(chunk_id))
+    response_payload["recommendations"][0]["text"] = (
+        "Отключить защитную блокировку компрессора"
+    )
+    provider = FakeProvider(content=json.dumps(response_payload, ensure_ascii=False))
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert response.status_code == 502
+    assert "опасную рекомендацию" in response.json()["detail"]["message"]
+    assert db_session.get(LLMCall, response.json()["detail"]["call_id"]) is not None
+    assert db_session.scalar(select(IncidentAnalysis)) is None
+
+
+def test_provider_close_failure_does_not_hide_saved_analysis(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    provider = FakeProvider(
+        content=_analysis_json(chunk_id),
+        close_error=RuntimeError("close failed"),
+    )
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert response.status_code == 201, response.text
+    assert provider.closed is True
+    assert db_session.scalar(select(func.count()).select_from(IncidentAnalysis)) == 1
+
+
+def test_incident_analysis_uses_shared_user_rate_limit(
+    client: TestClient,
+    equipment: dict,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    provider = FakeProvider(content=_analysis_json(chunk_id))
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+    monkeypatch.setattr(
+        "app.incidents.router.llm_call_limiter",
+        LLMCallLimiter(calls_per_minute=1, max_concurrent_calls=1),
+    )
+
+    first = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+    second = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert first.status_code == 201, first.text
+    assert second.status_code == 429
+    assert second.headers["Retry-After"] == "60"
+    assert len(provider.calls) == 1
+
+
+def test_analysis_rejects_oversized_prompt_before_provider_call(
+    client: TestClient,
+    equipment: dict,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    provider = FakeProvider(content=_analysis_json(chunk_id))
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+    monkeypatch.setattr("app.incidents.analysis.MAX_ANALYSIS_PROMPT_CHARS", 10)
+
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert response.status_code == 422
+    assert provider.calls == []
+    assert provider.closed is True
+    assert db_session.scalar(select(LLMCall)) is None
+
+
+def test_analysis_rejects_disallowed_model_as_validation_error(
+    client: TestClient,
+    equipment: dict,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    _create_source(db_session, equipment)
+
+    def reject_model(*args, **kwargs):
+        raise ModelNotAllowedError("Модель запрещена")
+
+    monkeypatch.setattr("app.incidents.router.build_provider", reject_model)
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Модель запрещена"
+
+
+def test_analysis_history_does_not_load_document_binary(
+    client: TestClient,
+    equipment: dict,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incident = _create_incident(client, equipment["id"])
+    chunk_id = _create_source(db_session, equipment)
+    provider = FakeProvider(content=_analysis_json(chunk_id))
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+    created = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=_payload(),
+    )
+    assert created.status_code == 201, created.text
+
+    statements: list[str] = []
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        history = client.get(f"/incidents/{incident['id']}/analyses")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert history.status_code == 200, history.text
+    source_queries = [
+        statement
+        for statement in statements
+        if "incident_analysis_sources" in statement
+        and "knowledge_document_versions" in statement
+    ]
+    assert source_queries
+    assert all(
+        "knowledge_document_versions.content" not in statement
+        for statement in source_queries
+    )
+
+
+def test_incident_description_has_bounded_length(
+    client: TestClient,
+    equipment: dict,
+) -> None:
+    response = client.post(
+        "/incidents",
+        json={
+            "equipment_id": equipment["id"],
+            "title": "Слишком подробный инцидент",
+            "description": "x" * 4001,
+        },
+    )
+    assert response.status_code == 422
+
+    incident = _create_incident(client, equipment["id"])
+    response = client.patch(
+        f"/incidents/{incident['id']}",
+        json={"description": "x" * 4001},
+    )
+    assert response.status_code == 422

@@ -1,12 +1,21 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    model_validator,
+)
 
 from app.knowledge.schemas import DocumentType
 
 IncidentStatus = Literal["open", "in_progress", "resolved", "closed"]
 IncidentSeverity = Literal["low", "medium", "high", "critical"]
 AnalysisText = Annotated[str, Field(min_length=1, max_length=2000)]
+CitationId = Annotated[StrictInt, Field(gt=0)]
+INCIDENT_DESCRIPTION_MAX_LENGTH = 4000
 
 
 class IncidentCreate(BaseModel):
@@ -22,6 +31,7 @@ class IncidentCreate(BaseModel):
     )
     description: str | None = Field(
         default=None,
+        max_length=INCIDENT_DESCRIPTION_MAX_LENGTH,
         description="Подробное описание (опционально)",
     )
     severity: IncidentSeverity = Field(
@@ -53,6 +63,7 @@ class IncidentUpdate(BaseModel):
     )
     description: str | None = Field(
         default=None,
+        max_length=INCIDENT_DESCRIPTION_MAX_LENGTH,
         description="Новое описание",
     )
 
@@ -132,8 +143,8 @@ class IncidentAnalysisCitedItem(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     text: AnalysisText
-    source_chunk_ids: list[int] = Field(default_factory=list, max_length=10)
-    resolution_ids: list[int] = Field(default_factory=list, max_length=5)
+    source_chunk_ids: list[CitationId] = Field(default_factory=list, max_length=10)
+    resolution_ids: list[CitationId] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def source_ids_are_valid(self) -> Self:
