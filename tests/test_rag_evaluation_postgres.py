@@ -122,6 +122,8 @@ def _resolved_incident(
             outcome="Оборудование работает штатно",
             actor="rag-benchmark",
         ),
+        actor="rag-benchmark",
+        actor_verified=True,
     )
     return incident.id
 
