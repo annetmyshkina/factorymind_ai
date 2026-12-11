@@ -77,17 +77,16 @@ def test_feedback_is_immutable_opinion_not_confirmed_resolution(
         json={"rating": "incorrect", "actor": "engineer-2"},
     )
 
-    assert first.status_code == second.status_code == 201
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert second.json()["detail"] == "Вы уже оценили этот анализ"
     assert first.json()["actor"] == "test-admin"
     assert first.json()["actor_verified"] is True
     feedback = client.get(path)
     assert feedback.status_code == 200
-    assert [item["rating"] for item in feedback.json()] == [
-        "unhelpful",
-        "incorrect",
-    ]
+    assert [item["rating"] for item in feedback.json()] == ["unhelpful"]
     assert db_session.scalar(select(IncidentResolution)) is None
-    assert len(list(db_session.scalars(select(IncidentAnalysisFeedback)))) == 2
+    assert len(list(db_session.scalars(select(IncidentAnalysisFeedback)))) == 1
 
 
 def test_confirm_correct_revoke_and_reconfirm_resolution(
@@ -202,6 +201,13 @@ def test_confirm_correct_revoke_and_reconfirm_resolution(
     assert event_data[2]["after_snapshot"]["is_active"] is False
     assert event_data[3]["before_snapshot"]["is_active"] is False
 
+    page = client.get(f"{path}/events", params={"limit": 2, "offset": 1})
+    assert page.status_code == 200
+    assert [item["event_type"] for item in page.json()] == [
+        "corrected",
+        "revoked",
+    ]
+
     saved_events = list(db_session.scalars(select(IncidentResolutionEvent)))
     assert len(saved_events) == 4
 
@@ -269,3 +275,12 @@ def test_resolution_endpoints_return_not_found_and_validate_payload(
         == 422
     )
     assert client.get("/incidents/999/resolution").status_code == 404
+
+    _resolve_incident(client, incident["id"])
+    invalid_nul = _resolution_payload()
+    invalid_nul["outcome"] = "Работает\x00штатно"
+    assert client.post(path, json=invalid_nul).status_code == 422
+
+    oversized = _resolution_payload()
+    oversized["checks_performed"] = ["x" * 2000] * 5
+    assert client.post(path, json=oversized).status_code == 422

@@ -29,6 +29,10 @@ class FeedbackAnalysisNotFoundError(LookupError):
     """Анализ не найден или относится к другому инциденту."""
 
 
+class IncidentAnalysisFeedbackConflictError(ValueError):
+    """Пользователь уже оценил этот анализ."""
+
+
 class IncidentResolutionNotFoundError(LookupError):
     """Подтверждённый результат инцидента не найден."""
 
@@ -85,19 +89,27 @@ def add_analysis_feedback(
     payload: IncidentAnalysisFeedbackCreate,
     actor: str | None = None,
     actor_verified: bool = False,
+    created_by_user_id: int | None = None,
 ) -> IncidentAnalysisFeedback:
     """Добавляет неизменяемую оценку, не превращая её в подтверждённый факт."""
     _get_incident(db, incident_id)
     _get_analysis_for_incident(db, incident_id, analysis_id)
     feedback = IncidentAnalysisFeedback(
         analysis_id=analysis_id,
+        created_by_user_id=created_by_user_id,
         rating=payload.rating,
         comment=payload.comment,
         actor=_effective_actor(actor, payload.actor),
         actor_verified=actor_verified,
     )
     db.add(feedback)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise IncidentAnalysisFeedbackConflictError(
+            "Вы уже оценили этот анализ",
+        ) from None
     db.refresh(feedback)
     return feedback
 
@@ -433,6 +445,8 @@ def list_resolution_events(
     db: Session,
     *,
     incident_id: int,
+    limit: int,
+    offset: int,
 ) -> list[IncidentResolutionEvent]:
     """Возвращает неизменяемую историю результата диагностики."""
     resolution = get_incident_resolution(db, incident_id)
@@ -443,6 +457,8 @@ def list_resolution_events(
             .order_by(
                 IncidentResolutionEvent.created_at,
                 IncidentResolutionEvent.id,
-            ),
+            )
+            .offset(offset)
+            .limit(limit),
         ),
     )

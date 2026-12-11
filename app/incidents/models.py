@@ -237,12 +237,21 @@ class IncidentAnalysisFeedback(Base):
             "analysis_id",
             "created_at",
         ),
+        UniqueConstraint(
+            "analysis_id",
+            "created_by_user_id",
+            name="uq_incident_analysis_feedback_analysis_user",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     analysis_id: Mapped[int] = mapped_column(
         ForeignKey("incident_analyses.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     rating: Mapped[str] = mapped_column(String(20), nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)

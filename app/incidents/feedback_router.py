@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.incidents.feedback import (
     FeedbackAnalysisNotFoundError,
     FeedbackIncidentNotFoundError,
+    IncidentAnalysisFeedbackConflictError,
     IncidentResolutionConflictError,
     IncidentResolutionNotFoundError,
     add_analysis_feedback,
@@ -75,9 +76,15 @@ def create_analysis_feedback(
             payload=payload,
             actor=current_user.username,
             actor_verified=True,
+            created_by_user_id=current_user.id,
         )
     except (FeedbackIncidentNotFoundError, FeedbackAnalysisNotFoundError) as exc:
         _raise_feedback_error(exc)
+    except IncidentAnalysisFeedbackConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
@@ -250,11 +257,18 @@ def revoke_resolution(
 )
 def get_resolution_events(
     incident_id: int,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: Session = Depends(get_db),
 ) -> list[IncidentResolutionEvent]:
     """Возвращает полные снимки аудита подтверждённого результата."""
     try:
-        return list_resolution_events(db, incident_id=incident_id)
+        return list_resolution_events(
+            db,
+            incident_id=incident_id,
+            limit=limit,
+            offset=offset,
+        )
     except FeedbackIncidentNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

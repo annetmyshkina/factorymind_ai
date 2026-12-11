@@ -1,4 +1,8 @@
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.incidents.feedback import confirm_incident_resolution
+from app.incidents.schemas import IncidentResolutionCreate
 
 
 def _create_equipment(
@@ -170,3 +174,38 @@ def test_similar_incident_search_validates_source_incident(
         params={"q": "масляный фильтр"},
     )
     assert response.status_code == 404
+
+
+def test_unverified_legacy_resolution_is_not_used_as_rag_experience(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+) -> None:
+    target = _create_incident(client, equipment["id"], "Текущий инцидент")
+    historical = _create_incident(client, equipment["id"], "Legacy incident")
+    for status in ("in_progress", "resolved"):
+        response = client.patch(
+            f"/incidents/{historical['id']}",
+            json={"status": status},
+        )
+        assert response.status_code == 200, response.text
+
+    resolution = confirm_incident_resolution(
+        db_session,
+        incident_id=historical["id"],
+        payload=IncidentResolutionCreate(
+            checks_performed=["Проверено давление масла"],
+            confirmed_cause="Загрязнение масляного фильтра",
+            actions_taken=["Фильтр заменён"],
+            outcome="Температура нормализовалась",
+            actor="legacy-client-actor",
+        ),
+    )
+    assert resolution.actor_verified is False
+
+    response = client.get(
+        f"/incidents/{target['id']}/similar-resolutions",
+        params={"q": "масляного фильтра"},
+    )
+    assert response.status_code == 200
+    assert response.json() == []

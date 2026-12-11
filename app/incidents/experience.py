@@ -45,6 +45,7 @@ def _base_statement(source_incident: Incident, source_equipment: Equipment):
         .join(Equipment, Equipment.id == Incident.equipment_id)
         .where(
             IncidentResolution.is_active.is_(True),
+            IncidentResolution.actor_verified.is_(True),
             IncidentResolution.incident_id != source_incident.id,
             Equipment.equipment_type == source_equipment.equipment_type,
         )

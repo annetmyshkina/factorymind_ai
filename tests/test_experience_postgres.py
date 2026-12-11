@@ -52,6 +52,8 @@ def test_postgresql_searches_only_active_confirmed_experience() -> None:
                 outcome="Температура нормализовалась",
                 actor="postgres-test",
             ),
+            actor="postgres-test",
+            actor_verified=True,
         )
         target = create_incident(
             db,

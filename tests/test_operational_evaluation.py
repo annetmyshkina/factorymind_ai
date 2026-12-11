@@ -4,7 +4,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.ai.models import LLMCall
+from app.auth.models import User, UserRole
+from app.incidents.feedback import add_analysis_feedback
 from app.incidents.models import IncidentAnalysis
+from app.incidents.schemas import IncidentAnalysisFeedbackCreate
 
 
 def _create_incident(client: TestClient, equipment_id: int, title: str) -> dict:
@@ -149,11 +152,21 @@ def _seed_operational_history(
         analysis_id=first.id,
         rating="helpful",
     )
-    _feedback(
-        client,
+    second_reviewer = User(
+        username=f"metrics-reviewer-{first.id}",
+        password_hash="not-used-by-this-test",
+        role=UserRole.ENGINEER,
+    )
+    db.add(second_reviewer)
+    db.commit()
+    add_analysis_feedback(
+        db,
         incident_id=first_incident["id"],
         analysis_id=first.id,
-        rating="incorrect",
+        payload=IncidentAnalysisFeedbackCreate(rating="incorrect"),
+        actor=second_reviewer.username,
+        actor_verified=True,
+        created_by_user_id=second_reviewer.id,
     )
     _feedback(
         client,

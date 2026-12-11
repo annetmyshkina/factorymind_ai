@@ -1,6 +1,7 @@
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -13,7 +14,40 @@ from app.knowledge.schemas import DocumentType
 
 IncidentStatus = Literal["open", "in_progress", "resolved", "closed"]
 IncidentSeverity = Literal["low", "medium", "high", "critical"]
-AnalysisText = Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+def _reject_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Текстовые поля не должны содержать NUL")
+    return value
+
+
+def _limit_resolution_entries(value: list[str]) -> list[str]:
+    if sum(len(item) for item in value) > 8000:
+        raise ValueError("Суммарная длина списка не должна превышать 8000 символов")
+    return value
+
+
+AnalysisText = Annotated[
+    str,
+    Field(min_length=1, max_length=2000),
+    AfterValidator(_reject_nul),
+]
+FeedbackComment = Annotated[
+    str,
+    Field(min_length=1, max_length=2000),
+    AfterValidator(_reject_nul),
+]
+LegacyActor = Annotated[
+    str,
+    Field(min_length=1, max_length=200),
+    AfterValidator(_reject_nul),
+]
+ResolutionEntries = Annotated[
+    list[AnalysisText],
+    Field(min_length=1, max_length=50),
+    AfterValidator(_limit_resolution_entries),
+]
 CitationId = Annotated[StrictInt, Field(gt=0)]
 INCIDENT_DESCRIPTION_MAX_LENGTH = 4000
 
@@ -261,17 +295,15 @@ class IncidentAnalysisFeedbackCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     rating: FeedbackRating
-    comment: str | None = Field(default=None, min_length=1, max_length=2000)
-    actor: str | None = Field(
+    comment: FeedbackComment | None = None
+    actor: LegacyActor | None = Field(
         default=None,
-        min_length=1,
-        max_length=200,
         description="Устаревшее поле: автор определяется по access-токену",
     )
 
 
 class IncidentAnalysisFeedbackResponse(BaseModel):
-    """Неизменяемая запись обратной связи с непроверенным автором."""
+    """Неизменяемая запись обратной связи с атрибуцией автора."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -290,14 +322,12 @@ class IncidentResolutionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     analysis_id: int | None = Field(default=None, gt=0)
-    checks_performed: list[AnalysisText] = Field(min_length=1, max_length=50)
+    checks_performed: ResolutionEntries
     confirmed_cause: AnalysisText | None = None
-    actions_taken: list[AnalysisText] = Field(min_length=1, max_length=50)
+    actions_taken: ResolutionEntries
     outcome: AnalysisText
-    actor: str | None = Field(
+    actor: LegacyActor | None = Field(
         default=None,
-        min_length=1,
-        max_length=200,
         description="Устаревшее поле: автор определяется по access-токену",
     )
     reason: AnalysisText | None = None
@@ -309,22 +339,12 @@ class IncidentResolutionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     analysis_id: int | None = Field(default=None, gt=0)
-    checks_performed: list[AnalysisText] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=50,
-    )
+    checks_performed: ResolutionEntries | None = None
     confirmed_cause: AnalysisText | None = None
-    actions_taken: list[AnalysisText] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=50,
-    )
+    actions_taken: ResolutionEntries | None = None
     outcome: AnalysisText | None = None
-    actor: str | None = Field(
+    actor: LegacyActor | None = Field(
         default=None,
-        min_length=1,
-        max_length=200,
         description="Устаревшее поле: автор определяется по access-токену",
     )
     reason: AnalysisText
@@ -348,10 +368,8 @@ class IncidentResolutionRevoke(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    actor: str | None = Field(
+    actor: LegacyActor | None = Field(
         default=None,
-        min_length=1,
-        max_length=200,
         description="Устаревшее поле: автор определяется по access-токену",
     )
     reason: AnalysisText
