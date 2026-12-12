@@ -364,3 +364,10 @@ def test_process_and_search_validation_errors(client: TestClient) -> None:
         ).status_code
         == 422
     )
+    assert (
+        client.get(
+            "/knowledge/search",
+            params={"q": "\x00x", "equipment_id": equipment["id"]},
+        ).status_code
+        == 422
+    )

@@ -168,12 +168,20 @@ def test_corrected_resolution_replaces_searchable_content(
 
 def test_similar_incident_search_validates_source_incident(
     client: TestClient,
+    equipment: dict,
 ) -> None:
     response = client.get(
         "/incidents/999/similar-resolutions",
         params={"q": "масляный фильтр"},
     )
     assert response.status_code == 404
+
+    incident = _create_incident(client, equipment["id"], "NUL query")
+    response = client.get(
+        f"/incidents/{incident['id']}/similar-resolutions",
+        params={"q": "\x00x"},
+    )
+    assert response.status_code == 422
 
 
 def test_unverified_legacy_resolution_is_not_used_as_rag_experience(

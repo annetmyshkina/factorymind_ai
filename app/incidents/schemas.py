@@ -48,6 +48,11 @@ ResolutionEntries = Annotated[
     Field(min_length=1, max_length=50),
     AfterValidator(_limit_resolution_entries),
 ]
+IncidentAnalysisQuery = Annotated[
+    str,
+    Field(min_length=2, max_length=500),
+    AfterValidator(_reject_nul),
+]
 CitationId = Annotated[StrictInt, Field(gt=0)]
 INCIDENT_DESCRIPTION_MAX_LENGTH = 4000
 
@@ -164,7 +169,7 @@ class IncidentAnalysisCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    query: str = Field(min_length=2, max_length=500)
+    query: IncidentAnalysisQuery
     provider: Literal["ollama", "compatible"]
     model: str | None = Field(default=None, min_length=1, max_length=100)
     max_sources: int = Field(default=5, ge=1, le=10)
@@ -269,6 +274,9 @@ class IncidentAnalysisExperienceResponse(SimilarIncidentResolution):
     """Снимок подтверждённого опыта, фактически переданный модели."""
 
     rank: int = Field(gt=0)
+    current_revision: int | None = Field(default=None, gt=0)
+    current_is_active: bool
+    is_stale: bool
 
 
 class IncidentAnalysisResponse(BaseModel):
@@ -283,6 +291,7 @@ class IncidentAnalysisResponse(BaseModel):
     result: IncidentAnalysisResult
     sources: list[IncidentAnalysisSourceResponse]
     experiences: list[IncidentAnalysisExperienceResponse]
+    has_stale_experience: bool
     created_at: AwareDatetime
 
 

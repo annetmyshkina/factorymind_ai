@@ -149,9 +149,9 @@ def search_knowledge(
 ) -> list[KnowledgeSearchResult]:
     """Ищет только готовые текущие чанки, применимые к оборудованию."""
     query = query.strip()
-    if len(query) < 2:
+    if len(query) < 2 or "\x00" in query:
         raise InvalidKnowledgeQueryError(
-            "Поисковый запрос должен содержать минимум 2 символа",
+            "Поисковый запрос должен содержать минимум 2 символа и не содержать NUL",
         )
     equipment = db.get(Equipment, equipment_id)
     if equipment is None:

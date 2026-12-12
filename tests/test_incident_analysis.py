@@ -10,6 +10,7 @@ from app.ai.errors import LLMTimeoutError, ModelNotAllowedError
 from app.ai.limits import LLMCallLimiter
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
+from app.equipment.models import Equipment
 from app.incidents.analysis import (
     HUMAN_REVIEW_WARNING,
     IncidentAnalysisContextChangedError,
@@ -368,6 +369,10 @@ def test_analysis_uses_and_snapshots_confirmed_experience_without_documents(
     assert data["experiences"][0]["resolution_id"] == experience["id"]
     assert data["experiences"][0]["resolution_revision"] == 1
     assert data["experiences"][0]["rank"] == 1
+    assert data["experiences"][0]["current_revision"] == 1
+    assert data["experiences"][0]["current_is_active"] is True
+    assert data["experiences"][0]["is_stale"] is False
+    assert data["has_stale_experience"] is False
     prompt_payload = json.loads(provider.calls[0][1].content)
     assert prompt_payload["retrieved_document_sources"] == []
     assert (
@@ -376,6 +381,34 @@ def test_analysis_uses_and_snapshots_confirmed_experience_without_documents(
     saved = db_session.scalar(select(IncidentAnalysisExperience))
     assert saved is not None
     assert saved.snapshot["confirmed_cause"] == "Загрязнение масляного фильтра"
+
+    corrected = client.patch(
+        f"/incidents/{experience['incident_id']}/resolution",
+        json={
+            "confirmed_cause": "Ослабление приводного ремня",
+            "reason": "Причина уточнена после разборки",
+        },
+    )
+    assert corrected.status_code == 200, corrected.text
+    history = client.get(f"/incidents/{incident['id']}/analyses")
+    assert history.status_code == 200
+    historical_analysis = history.json()[0]
+    assert historical_analysis["experiences"][0]["resolution_revision"] == 1
+    assert historical_analysis["experiences"][0]["current_revision"] == 2
+    assert historical_analysis["experiences"][0]["current_is_active"] is True
+    assert historical_analysis["experiences"][0]["is_stale"] is True
+    assert historical_analysis["has_stale_experience"] is True
+
+    revoked = client.post(
+        f"/incidents/{experience['incident_id']}/resolution/revoke",
+        json={"reason": "Исправленная причина также не подтвердилась"},
+    )
+    assert revoked.status_code == 200, revoked.text
+    history = client.get(f"/incidents/{incident['id']}/analyses").json()[0]
+    assert history["experiences"][0]["current_revision"] == 3
+    assert history["experiences"][0]["current_is_active"] is False
+    assert history["experiences"][0]["is_stale"] is True
+    assert history["has_stale_experience"] is True
 
 
 def test_changed_experience_cannot_be_saved_by_stale_analysis(
@@ -437,6 +470,67 @@ def test_changed_experience_cannot_be_saved_by_stale_analysis(
     )
 
 
+def test_reclassified_experience_cannot_be_saved_by_stale_analysis(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+) -> None:
+    historical_equipment_response = client.post(
+        "/equipment",
+        json={
+            "code": "HISTORICAL-COMPRESSOR",
+            "name": "Исторический компрессор",
+            "equipment_type": equipment["equipment_type"],
+            "location": "Архивный цех",
+        },
+    )
+    assert historical_equipment_response.status_code == 201
+    historical_equipment = historical_equipment_response.json()
+    experience = _create_confirmed_experience(
+        client,
+        historical_equipment["id"],
+    )
+    incident = _create_incident(client, equipment["id"])
+    prepared = prepare_incident_analysis(
+        db_session,
+        incident_id=incident["id"],
+        query="масляного фильтра",
+        max_sources=5,
+        max_experiences=3,
+    )
+    assert prepared.experiences[0].resolution_id == experience["id"]
+
+    stored_equipment = db_session.get(Equipment, historical_equipment["id"])
+    assert stored_equipment is not None
+    stored_equipment.equipment_type = "pump"
+    db_session.commit()
+    provider = FakeProvider(
+        content=json.dumps(
+            {
+                "observed_facts": ["Есть похожий случай"],
+                "possible_causes": [
+                    {
+                        "text": "Проверить историческую причину",
+                        "source_chunk_ids": [],
+                        "resolution_ids": [experience["id"]],
+                    },
+                ],
+                "required_checks": [],
+                "recommendations": [],
+                "insufficient_data": [],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+    with pytest.raises(IncidentExperienceChangedError):
+        execute_incident_analysis(db_session, provider, prepared)
+
+    assert db_session.scalar(select(LLMCall)) is not None
+    assert db_session.scalar(select(IncidentAnalysis)) is None
+
+
 def test_analysis_rejects_unknown_confirmed_experience_reference(
     client: TestClient,
     db_session: Session,
@@ -488,6 +582,52 @@ def test_analysis_rejects_unknown_confirmed_experience_reference(
         )
         is None
     )
+
+
+def test_experience_alone_cannot_authorize_checks_or_recommendations(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    experience = _create_confirmed_experience(client, equipment["id"])
+    incident = _create_incident(client, equipment["id"])
+    provider = FakeProvider(
+        content=json.dumps(
+            {
+                "observed_facts": ["Есть похожий случай"],
+                "possible_causes": [],
+                "required_checks": [],
+                "recommendations": [
+                    {
+                        "text": "Повторить действия из прошлого случая",
+                        "source_chunk_ids": [],
+                        "resolution_ids": [experience["id"]],
+                    },
+                ],
+                "insufficient_data": [],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.incidents.router.build_provider",
+        lambda *args, **kwargs: provider,
+    )
+    payload = _payload()
+    payload["query"] = "масляного фильтра"
+
+    response = client.post(
+        f"/incidents/{incident['id']}/analyses",
+        json=payload,
+    )
+
+    assert response.status_code == 502
+    assert "официальный документ" in response.json()["detail"]["message"]
+    call_id = response.json()["detail"]["call_id"]
+    assert db_session.get(LLMCall, call_id) is not None
+    assert db_session.scalar(select(IncidentAnalysis)) is None
 
 
 def test_analysis_rejects_hallucinated_source_but_keeps_llm_call(
@@ -582,6 +722,8 @@ def test_analysis_endpoints_validate_incident_and_payload(
     assert client.get("/incidents/999/analyses").status_code == 404
     invalid = _payload()
     invalid["query"] = "x"
+    assert client.post("/incidents/999/analyses", json=invalid).status_code == 422
+    invalid["query"] = "\x00x"
     assert client.post("/incidents/999/analyses", json=invalid).status_code == 422
 
 

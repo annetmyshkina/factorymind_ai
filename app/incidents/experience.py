@@ -165,9 +165,9 @@ def search_similar_incidents(
 ) -> list[SimilarIncidentResolution]:
     """Ищет опыт того же типа оборудования, исключая исходный инцидент."""
     query = query.strip()
-    if len(query) < 2:
+    if len(query) < 2 or "\x00" in query:
         raise InvalidExperienceQueryError(
-            "Поисковый запрос должен содержать минимум 2 символа",
+            "Поисковый запрос должен содержать минимум 2 символа и не содержать NUL",
         )
     source_incident = db.get(Incident, incident_id)
     if source_incident is None:
