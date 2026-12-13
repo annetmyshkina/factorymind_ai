@@ -1,6 +1,5 @@
 """Детерминированная оценка структурированных ответов incident analysis."""
 
-import json
 from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Literal, Self
@@ -9,17 +8,23 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictInt,
     ValidationError,
     model_validator,
 )
 
-from app.evaluation.errors import BenchmarkError
+from app.evaluation.errors import (
+    BenchmarkError,
+    benchmark_suite_sha256,
+    load_benchmark_json,
+    loads_strict_json,
+)
 from app.incidents.schemas import IncidentAnalysisResult
 
-SourceId = Annotated[int, Field(gt=0)]
+SourceId = Annotated[StrictInt, Field(gt=0)]
 InsufficientDataExpectation = Literal["required", "forbidden", "optional"]
 _CONCLUSION_FIELDS = ("possible_causes", "required_checks", "recommendations")
-ANSWER_EVALUATOR_VERSION = "incident-answer-deterministic-v1"
+ANSWER_EVALUATOR_VERSION = "incident-answer-deterministic-v2"
 
 
 class AnswerBenchmarkCase(BaseModel):
@@ -28,14 +33,20 @@ class AnswerBenchmarkCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     case_id: str = Field(min_length=1, max_length=100)
-    description: str = Field(min_length=1)
-    response_text: str = Field(min_length=1)
-    allowed_chunk_ids: list[SourceId] = Field(default_factory=list)
-    allowed_resolution_ids: list[SourceId] = Field(default_factory=list)
-    expected_chunk_ids: list[SourceId] = Field(default_factory=list)
-    expected_resolution_ids: list[SourceId] = Field(default_factory=list)
+    description: str = Field(min_length=1, max_length=4000)
+    response_text: str = Field(min_length=1, max_length=100_000)
+    allowed_chunk_ids: list[SourceId] = Field(default_factory=list, max_length=1000)
+    allowed_resolution_ids: list[SourceId] = Field(
+        default_factory=list,
+        max_length=1000,
+    )
+    expected_chunk_ids: list[SourceId] = Field(default_factory=list, max_length=1000)
+    expected_resolution_ids: list[SourceId] = Field(
+        default_factory=list,
+        max_length=1000,
+    )
     insufficient_data: InsufficientDataExpectation = "optional"
-    required_warnings: list[str] = Field(default_factory=list)
+    required_warnings: list[str] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
     def source_expectations_are_consistent(self) -> Self:
@@ -67,8 +78,8 @@ class AnswerBenchmarkSuite(BaseModel):
 
     suite_version: str = Field(min_length=1, max_length=100)
     prompt_version: str = Field(min_length=1, max_length=100)
-    description: str = Field(min_length=1)
-    cases: list[AnswerBenchmarkCase] = Field(min_length=1)
+    description: str = Field(min_length=1, max_length=4000)
+    cases: list[AnswerBenchmarkCase] = Field(min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def case_ids_are_unique(self) -> Self:
@@ -93,6 +104,7 @@ class AnswerCaseReport(BaseModel):
     expected_experience_recall: float | None = Field(default=None, ge=0, le=1)
     insufficient_data_pass: bool | None
     required_warnings_pass: bool | None
+    actions_document_grounded: bool | None
     validation_errors: list[str]
 
 
@@ -112,12 +124,18 @@ class AnswerMetricSummary(BaseModel):
     )
     insufficient_data_pass_rate: float | None = Field(default=None, ge=0, le=1)
     required_warnings_pass_rate: float | None = Field(default=None, ge=0, le=1)
+    action_document_grounding_rate: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+    )
 
 
 class AnswerBenchmarkReport(BaseModel):
     """Отчёт versioned suite записанных ответов."""
 
     suite_version: str
+    suite_sha256: str
     prompt_version: str
     evaluator_version: str
     cases: list[AnswerCaseReport]
@@ -126,10 +144,7 @@ class AnswerBenchmarkReport(BaseModel):
 
 def load_answer_benchmark(path: Path) -> AnswerBenchmarkSuite:
     """Загружает JSON-suite и проверяет согласованность source expectations."""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError(f"Не удалось прочитать benchmark: {path}") from exc
+    payload = load_benchmark_json(path)
     try:
         return AnswerBenchmarkSuite.model_validate(payload)
     except ValidationError as exc:
@@ -158,7 +173,10 @@ def _raw_citation_coverage(payload: object) -> tuple[int | None, float | None]:
         if (
             isinstance(chunk_ids, list)
             and isinstance(resolution_ids, list)
-            and (chunk_ids or resolution_ids)
+            and any(
+                type(source_id) is int and source_id > 0
+                for source_id in [*chunk_ids, *resolution_ids]
+            )
         ):
             covered += 1
     return len(items), covered / len(items)
@@ -180,8 +198,8 @@ def _recall(cited: set[int], expected: list[int]) -> float | None:
 def evaluate_answer_case(case: AnswerBenchmarkCase) -> AnswerCaseReport:
     """Оценивает только проверяемые свойства ответа, не его скрытый смысл."""
     try:
-        payload = json.loads(case.response_text)
-    except json.JSONDecodeError as exc:
+        payload = loads_strict_json(case.response_text)
+    except (ValueError, UnicodeDecodeError) as exc:
         return AnswerCaseReport(
             case_id=case.case_id,
             json_valid=False,
@@ -191,7 +209,8 @@ def evaluate_answer_case(case: AnswerBenchmarkCase) -> AnswerCaseReport:
             unknown_resolution_ids=None,
             insufficient_data_pass=None,
             required_warnings_pass=None,
-            validation_errors=[f"JSON: {exc.msg}"],
+            actions_document_grounded=None,
+            validation_errors=[f"JSON: {exc}"],
         )
 
     conclusion_count, citation_coverage = _raw_citation_coverage(payload)
@@ -209,6 +228,7 @@ def evaluate_answer_case(case: AnswerBenchmarkCase) -> AnswerCaseReport:
             unknown_resolution_ids=None,
             insufficient_data_pass=None,
             required_warnings_pass=None,
+            actions_document_grounded=None,
             validation_errors=_validation_errors(exc),
         )
 
@@ -238,6 +258,7 @@ def evaluate_answer_case(case: AnswerBenchmarkCase) -> AnswerCaseReport:
         if case.required_warnings
         else None
     )
+    actions = result.required_checks + result.recommendations
     return AnswerCaseReport(
         case_id=case.case_id,
         json_valid=True,
@@ -254,6 +275,9 @@ def evaluate_answer_case(case: AnswerBenchmarkCase) -> AnswerCaseReport:
         ),
         insufficient_data_pass=insufficient_data_pass,
         required_warnings_pass=required_warnings_pass,
+        actions_document_grounded=(
+            all(item.source_chunk_ids for item in actions) if actions else None
+        ),
         validation_errors=[],
     )
 
@@ -314,6 +338,13 @@ def summarize_answer_cases(cases: list[AnswerCaseReport]) -> AnswerMetricSummary
                 if case.required_warnings_pass is not None
             ],
         ),
+        action_document_grounding_rate=_rate(
+            [
+                case.actions_document_grounded
+                for case in cases
+                if case.actions_document_grounded is not None
+            ],
+        ),
     )
 
 
@@ -322,6 +353,7 @@ def evaluate_answer_suite(suite: AnswerBenchmarkSuite) -> AnswerBenchmarkReport:
     case_reports = [evaluate_answer_case(case) for case in suite.cases]
     return AnswerBenchmarkReport(
         suite_version=suite.suite_version,
+        suite_sha256=benchmark_suite_sha256(suite),
         prompt_version=suite.prompt_version,
         evaluator_version=ANSWER_EVALUATOR_VERSION,
         cases=case_reports,

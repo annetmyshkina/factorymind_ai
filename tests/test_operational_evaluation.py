@@ -337,6 +337,10 @@ def test_operational_metrics_empty_cohort_and_period_validation(
         "/evaluations/operational/incident-analyses",
         params={"created_from": "2026-11-17T12:00:00"},
     )
+    nul_filter = client.get(
+        "/evaluations/operational/incident-analyses",
+        params={"provider": "bad\x00provider"},
+    )
 
     assert empty.status_code == 200
     assert empty.json()["cohort"]["analysis_count"] == 0
@@ -344,3 +348,26 @@ def test_operational_metrics_empty_cohort_and_period_validation(
     assert empty.json()["resolutions"]["corrected_resolution_rate"] is None
     assert invalid_period.status_code == 422
     assert naive_time.status_code == 422
+    assert nul_filter.status_code == 422
+
+
+def test_operational_metrics_reject_oversized_cohort(
+    client: TestClient,
+    db_session: Session,
+    equipment: dict,
+    monkeypatch,
+) -> None:
+    first = _create_incident(client, equipment["id"], "Ограничение 1")
+    second = _create_incident(client, equipment["id"], "Ограничение 2")
+    now = datetime.now(UTC)
+    _analysis(db_session, incident_id=first["id"], created_at=now)
+    _analysis(db_session, incident_id=second["id"], created_at=now)
+    monkeypatch.setattr(
+        "app.evaluation.operational.MAX_OPERATIONAL_COHORT_SIZE",
+        1,
+    )
+
+    response = client.get("/evaluations/operational/incident-analyses")
+
+    assert response.status_code == 422
+    assert "уточните период" in response.json()["detail"]

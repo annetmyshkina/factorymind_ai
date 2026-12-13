@@ -5,10 +5,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_authenticated
+from app.auth.dependencies import require_engineer
 from app.core.database import get_db
 from app.evaluation.operational import (
     IncidentAnalysisOperationalReport,
+    OperationalCohortTooLargeError,
     OperationalMetricFilters,
     build_incident_analysis_operational_report,
 )
@@ -16,7 +17,7 @@ from app.evaluation.operational import (
 router = APIRouter(
     prefix="/evaluations",
     tags=["Evaluation"],
-    dependencies=[Depends(require_authenticated)],
+    dependencies=[Depends(require_engineer)],
 )
 
 OperationalMetricQuery = Annotated[OperationalMetricFilters, Depends()]
@@ -40,4 +41,10 @@ def get_incident_analysis_operational_metrics(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Дата начала периода не может быть позже даты окончания",
         )
-    return build_incident_analysis_operational_report(db, filters)
+    try:
+        return build_incident_analysis_operational_report(db, filters)
+    except OperationalCohortTooLargeError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Когорта слишком велика; уточните период или фильтры",
+        ) from None

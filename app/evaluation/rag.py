@@ -6,16 +6,26 @@ from statistics import fmean
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import select
+from sqlalchemy import exists, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.equipment.models import Equipment
-from app.evaluation.errors import BenchmarkError
+from app.evaluation.errors import (
+    BenchmarkError,
+    benchmark_suite_sha256,
+    load_benchmark_json,
+)
 from app.incidents.experience import search_similar_incidents
-from app.incidents.models import Incident
+from app.incidents.models import Incident, IncidentResolution
+from app.knowledge.models import (
+    KnowledgeDocument,
+    KnowledgeDocumentApplicability,
+    KnowledgeDocumentChunk,
+    KnowledgeDocumentVersion,
+)
 from app.knowledge.retrieval import search_knowledge
 
-RAG_RETRIEVAL_EVALUATOR_VERSION = "rag-retrieval-deterministic-v1"
+RAG_RETRIEVAL_EVALUATOR_VERSION = "rag-retrieval-deterministic-v2"
 
 
 class ExpectedDocumentSource(BaseModel):
@@ -23,8 +33,8 @@ class ExpectedDocumentSource(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    document_title: str = Field(min_length=1)
-    document_version: str = Field(min_length=1)
+    document_title: str = Field(min_length=1, max_length=200)
+    document_version: str = Field(min_length=1, max_length=50)
     chunk_index: int = Field(ge=0)
 
     @property
@@ -41,8 +51,8 @@ class ExpectedExperienceSource(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    equipment_code: str = Field(min_length=1)
-    incident_title: str = Field(min_length=1)
+    equipment_code: str = Field(min_length=1, max_length=50)
+    incident_title: str = Field(min_length=1, max_length=200)
     revision: int = Field(gt=0)
 
     @property
@@ -60,15 +70,19 @@ class RAGBenchmarkCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     case_id: str = Field(min_length=1, max_length=100)
-    description: str = Field(min_length=1)
-    equipment_code: str = Field(min_length=1)
-    incident_title: str = Field(min_length=1)
+    description: str = Field(min_length=1, max_length=4000)
+    equipment_code: str = Field(min_length=1, max_length=50)
+    incident_title: str = Field(min_length=1, max_length=200)
     query: str = Field(min_length=2, max_length=500)
     document_k: int = Field(default=5, ge=1, le=20)
     experience_k: int = Field(default=3, ge=1, le=20)
-    expected_documents: list[ExpectedDocumentSource] = Field(default_factory=list)
+    expected_documents: list[ExpectedDocumentSource] = Field(
+        default_factory=list,
+        max_length=100,
+    )
     expected_experiences: list[ExpectedExperienceSource] = Field(
         default_factory=list,
+        max_length=100,
     )
 
     @model_validator(mode="after")
@@ -88,8 +102,8 @@ class RAGBenchmarkSuite(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     suite_version: str = Field(min_length=1, max_length=100)
-    description: str = Field(min_length=1)
-    cases: list[RAGBenchmarkCase] = Field(min_length=1)
+    description: str = Field(min_length=1, max_length=4000)
+    cases: list[RAGBenchmarkCase] = Field(min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def case_ids_are_unique(self) -> Self:
@@ -165,6 +179,7 @@ class RAGBenchmarkReport(BaseModel):
     """Отчёт suite с независимыми сводками по двум типам источников."""
 
     suite_version: str
+    suite_sha256: str
     evaluator_version: str
     cases: list[RAGBenchmarkCaseReport]
     document_summary: RetrievalMetricSummary
@@ -173,7 +188,12 @@ class RAGBenchmarkReport(BaseModel):
 
 def document_source_key(title: str, version: str, chunk_index: int) -> str:
     """Создаёт стабильный ключ документа, независимый от ID конкретной БД."""
-    return f"document:{title}:version:{version}:chunk:{chunk_index}"
+    identity = json.dumps(
+        [title, version, chunk_index],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return f"document:{identity}"
 
 
 def experience_source_key(
@@ -182,7 +202,12 @@ def experience_source_key(
     revision: int,
 ) -> str:
     """Создаёт стабильный ключ подтверждённого опыта для benchmark-корпуса."""
-    return f"experience:{equipment_code}:incident:{incident_title}:revision:{revision}"
+    identity = json.dumps(
+        [equipment_code, incident_title, revision],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return f"experience:{identity}"
 
 
 def evaluate_ranked_retrieval(
@@ -265,10 +290,7 @@ def summarize_retrieval(
 
 def load_rag_benchmark(path: Path) -> RAGBenchmarkSuite:
     """Загружает и строго валидирует versioned JSON-suite."""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError(f"Не удалось прочитать benchmark: {path}") from exc
+    payload = load_benchmark_json(path)
     try:
         return RAGBenchmarkSuite.model_validate(payload)
     except ValidationError as exc:
@@ -301,12 +323,126 @@ def _resolve_case_context(
     return equipment, incidents[0]
 
 
+def _validate_expected_document_sources(
+    db: Session,
+    case: RAGBenchmarkCase,
+    equipment: Equipment,
+) -> None:
+    identities = [
+        (source.document_title, source.document_version, source.chunk_index)
+        for source in case.expected_documents
+    ]
+    if not identities:
+        return
+    applicable = exists(
+        select(KnowledgeDocumentApplicability.id).where(
+            KnowledgeDocumentApplicability.document_version_id
+            == KnowledgeDocumentVersion.id,
+            or_(
+                KnowledgeDocumentApplicability.equipment_id == equipment.id,
+                KnowledgeDocumentApplicability.equipment_type
+                == equipment.equipment_type,
+            ),
+        ),
+    )
+    rows = db.execute(
+        select(
+            KnowledgeDocument.title,
+            KnowledgeDocumentVersion.version,
+            KnowledgeDocumentChunk.chunk_index,
+            func.count().label("source_count"),
+        )
+        .join(
+            KnowledgeDocumentVersion,
+            KnowledgeDocumentVersion.document_id == KnowledgeDocument.id,
+        )
+        .join(
+            KnowledgeDocumentChunk,
+            KnowledgeDocumentChunk.document_version_id == KnowledgeDocumentVersion.id,
+        )
+        .where(
+            KnowledgeDocumentVersion.status == "ready",
+            KnowledgeDocumentVersion.is_current.is_(True),
+            applicable,
+            tuple_(
+                KnowledgeDocument.title,
+                KnowledgeDocumentVersion.version,
+                KnowledgeDocumentChunk.chunk_index,
+            ).in_(identities),
+        )
+        .group_by(
+            KnowledgeDocument.title,
+            KnowledgeDocumentVersion.version,
+            KnowledgeDocumentChunk.chunk_index,
+        ),
+    )
+    counts = {
+        (row.title, row.version, row.chunk_index): row.source_count for row in rows
+    }
+    ambiguous = [identity for identity in identities if counts.get(identity, 0) != 1]
+    if ambiguous:
+        raise BenchmarkError(
+            f"Кейс {case.case_id}: ожидаемый документ должен однозначно "
+            "соответствовать одному применимому фрагменту",
+        )
+
+
+def _validate_expected_experience_sources(
+    db: Session,
+    case: RAGBenchmarkCase,
+    equipment: Equipment,
+    incident: Incident,
+) -> None:
+    identities = [
+        (source.equipment_code, source.incident_title, source.revision)
+        for source in case.expected_experiences
+    ]
+    if not identities:
+        return
+    rows = db.execute(
+        select(
+            Equipment.code,
+            Incident.title,
+            IncidentResolution.revision,
+            func.count().label("source_count"),
+        )
+        .select_from(IncidentResolution)
+        .join(Incident, Incident.id == IncidentResolution.incident_id)
+        .join(Equipment, Equipment.id == Incident.equipment_id)
+        .where(
+            IncidentResolution.is_active.is_(True),
+            IncidentResolution.actor_verified.is_(True),
+            IncidentResolution.incident_id != incident.id,
+            Equipment.equipment_type == equipment.equipment_type,
+            tuple_(
+                Equipment.code,
+                Incident.title,
+                IncidentResolution.revision,
+            ).in_(identities),
+        )
+        .group_by(
+            Equipment.code,
+            Incident.title,
+            IncidentResolution.revision,
+        ),
+    )
+    counts = {(row.code, row.title, row.revision): row.source_count for row in rows}
+    ambiguous = [identity for identity in identities if counts.get(identity, 0) != 1]
+    if ambiguous:
+        raise BenchmarkError(
+            f"Кейс {case.case_id}: ожидаемый опыт должен однозначно "
+            "соответствовать одному активному подтверждённому решению",
+        )
+
+
 def evaluate_rag_case(
     db: Session,
     case: RAGBenchmarkCase,
 ) -> RAGBenchmarkCaseReport:
     """Выполняет оба retrieval-контура и сопоставляет стабильные source keys."""
     equipment, incident = _resolve_case_context(db, case)
+    _validate_expected_document_sources(db, case, equipment)
+    _validate_expected_experience_sources(db, case, equipment, incident)
     documents = search_knowledge(
         db,
         query=case.query,
@@ -359,6 +495,7 @@ def evaluate_rag_suite(
     case_reports = [evaluate_rag_case(db, case) for case in suite.cases]
     return RAGBenchmarkReport(
         suite_version=suite.suite_version,
+        suite_sha256=benchmark_suite_sha256(suite),
         evaluator_version=RAG_RETRIEVAL_EVALUATOR_VERSION,
         cases=case_reports,
         document_summary=summarize_retrieval(

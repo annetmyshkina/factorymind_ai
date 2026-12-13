@@ -6,6 +6,7 @@ from sqlalchemy import delete
 
 from app.core.database import SessionLocal, engine
 from app.equipment.models import Equipment
+from app.evaluation.errors import BenchmarkError
 from app.evaluation.rag import evaluate_rag_suite, load_rag_benchmark
 from app.incidents.feedback import (
     confirm_incident_resolution,
@@ -188,10 +189,19 @@ def test_versioned_rag_benchmark_on_isolated_postgresql() -> None:
 
             suite = load_rag_benchmark(BENCHMARK_PATH)
             report = evaluate_rag_suite(db, suite)
+            _ready_document(
+                db,
+                title=DOCUMENT_TITLES[0],
+                content="Дубликат семантического ключа benchmark.",
+                equipment_id=compressor.id,
+            )
+            with pytest.raises(BenchmarkError, match="однозначно"):
+                evaluate_rag_suite(db, suite)
             db.rollback()
 
         reports = {item.case_id: item for item in report.cases}
-        assert report.evaluator_version == "rag-retrieval-deterministic-v1"
+        assert report.evaluator_version == "rag-retrieval-deterministic-v2"
+        assert len(report.suite_sha256) == 64
         relevant = reports["oil-pressure-relevant-sources"]
         assert relevant.documents.hit_at_k is True
         assert relevant.documents.recall_at_k == 1

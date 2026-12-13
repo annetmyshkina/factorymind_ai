@@ -2,15 +2,17 @@
 
 from collections import Counter
 from datetime import UTC, datetime
+from typing import Annotated
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
     field_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from app.ai.models import LLMCall
@@ -22,6 +24,7 @@ from app.incidents.models import (
 )
 
 OPERATIONAL_METRICS_VERSION = "incident-operational-v1"
+MAX_OPERATIONAL_COHORT_SIZE = 10_000
 INTERPRETATION_WARNINGS = [
     "Feedback является субъективной оценкой, а не доказательством корректности.",
     "Автор новых записей подтверждён JWT; legacy-записи могут иметь "
@@ -31,14 +34,39 @@ INTERPRETATION_WARNINGS = [
 ]
 
 
+class OperationalCohortTooLargeError(ValueError):
+    """Когорта превышает безопасный предел одного синхронного отчёта."""
+
+
+def _reject_nul_filter(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Фильтр не должен содержать NUL")
+    return value
+
+
+OperationalFilterText = Annotated[str, AfterValidator(_reject_nul_filter)]
+
+
 class OperationalMetricFilters(BaseModel):
     """Фильтры когорты по времени создания и фактической модели анализа."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    provider: str | None = Field(default=None, min_length=1, max_length=50)
-    model: str | None = Field(default=None, min_length=1, max_length=100)
-    prompt_version: str | None = Field(default=None, min_length=1, max_length=50)
+    provider: OperationalFilterText | None = Field(
+        default=None,
+        min_length=1,
+        max_length=50,
+    )
+    model: OperationalFilterText | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+    )
+    prompt_version: OperationalFilterText | None = Field(
+        default=None,
+        min_length=1,
+        max_length=50,
+    )
     created_from: AwareDatetime | None = None
     created_to: AwareDatetime | None = None
 
@@ -140,7 +168,10 @@ def _selected_analyses(
         statement = statement.where(
             IncidentAnalysis.created_at <= filters.created_to,
         )
-    return [(row.id, row.incident_id, row.status) for row in db.execute(statement)]
+    rows = list(db.execute(statement.limit(MAX_OPERATIONAL_COHORT_SIZE + 1)))
+    if len(rows) > MAX_OPERATIONAL_COHORT_SIZE:
+        raise OperationalCohortTooLargeError
+    return [(row.id, row.incident_id, row.status) for row in rows]
 
 
 def _feedback_metrics(
@@ -154,25 +185,36 @@ def _feedback_metrics(
             unhelpful_count=0,
             incorrect_count=0,
         ), 0
-    rows = list(
-        db.execute(
-            select(
-                IncidentAnalysisFeedback.analysis_id,
-                IncidentAnalysisFeedback.rating,
-            ).where(IncidentAnalysisFeedback.analysis_id.in_(analysis_ids)),
-        ),
-    )
-    ratings = Counter(row.rating for row in rows)
-    entry_count = len(rows)
+    row = db.execute(
+        select(
+            func.count(IncidentAnalysisFeedback.id).label("entry_count"),
+            func.count(
+                func.distinct(IncidentAnalysisFeedback.analysis_id),
+            ).label("analysis_count"),
+            func.sum(
+                case((IncidentAnalysisFeedback.rating == "helpful", 1), else_=0),
+            ).label("helpful_count"),
+            func.sum(
+                case((IncidentAnalysisFeedback.rating == "unhelpful", 1), else_=0),
+            ).label("unhelpful_count"),
+            func.sum(
+                case((IncidentAnalysisFeedback.rating == "incorrect", 1), else_=0),
+            ).label("incorrect_count"),
+        ).where(IncidentAnalysisFeedback.analysis_id.in_(analysis_ids)),
+    ).one()
+    entry_count = int(row.entry_count)
+    helpful_count = int(row.helpful_count or 0)
+    unhelpful_count = int(row.unhelpful_count or 0)
+    incorrect_count = int(row.incorrect_count or 0)
     return FeedbackOperationalMetrics(
         entry_count=entry_count,
-        helpful_count=ratings["helpful"],
-        unhelpful_count=ratings["unhelpful"],
-        incorrect_count=ratings["incorrect"],
-        helpful_rate=_rate(ratings["helpful"], entry_count),
-        unhelpful_rate=_rate(ratings["unhelpful"], entry_count),
-        incorrect_rate=_rate(ratings["incorrect"], entry_count),
-    ), len({row.analysis_id for row in rows})
+        helpful_count=helpful_count,
+        unhelpful_count=unhelpful_count,
+        incorrect_count=incorrect_count,
+        helpful_rate=_rate(helpful_count, entry_count),
+        unhelpful_rate=_rate(unhelpful_count, entry_count),
+        incorrect_rate=_rate(incorrect_count, entry_count),
+    ), int(row.analysis_count)
 
 
 def _resolution_metrics(
@@ -196,10 +238,12 @@ def _resolution_metrics(
             revoked_event_count=0,
         )
     resolutions = list(
-        db.scalars(
-            select(IncidentResolution).where(
-                IncidentResolution.incident_id.in_(incident_ids),
-            ),
+        db.execute(
+            select(
+                IncidentResolution.id,
+                IncidentResolution.analysis_id,
+                IncidentResolution.is_active,
+            ).where(IncidentResolution.incident_id.in_(incident_ids)),
         ),
     )
     resolution_ids = [resolution.id for resolution in resolutions]
@@ -209,20 +253,25 @@ def _resolution_metrics(
                 select(
                     IncidentResolutionEvent.resolution_id,
                     IncidentResolutionEvent.event_type,
-                ).where(
-                    IncidentResolutionEvent.resolution_id.in_(resolution_ids),
+                    func.count(IncidentResolutionEvent.id).label("event_count"),
+                )
+                .where(IncidentResolutionEvent.resolution_id.in_(resolution_ids))
+                .group_by(
+                    IncidentResolutionEvent.resolution_id,
+                    IncidentResolutionEvent.event_type,
                 ),
             ),
         )
         if resolution_ids
         else []
     )
-    event_counts = Counter(row.event_type for row in events)
+    event_counts: Counter[str] = Counter()
     events_by_resolution: dict[int, Counter[str]] = {
         resolution_id: Counter() for resolution_id in resolution_ids
     }
     for event in events:
-        events_by_resolution[event.resolution_id][event.event_type] += 1
+        event_counts[event.event_type] += event.event_count
+        events_by_resolution[event.resolution_id][event.event_type] += event.event_count
 
     selected_analysis_ids = set(analysis_ids)
     linked = [
@@ -270,11 +319,12 @@ def _resolution_metrics(
     )
 
 
-def build_incident_analysis_operational_report(
+def _build_incident_analysis_operational_report(
     db: Session,
     filters: OperationalMetricFilters,
+    *,
+    generated_at: datetime,
 ) -> IncidentAnalysisOperationalReport:
-    """Строит read-only отчёт по когорте анализов и связанным инцидентам."""
     analyses = _selected_analyses(db, filters)
     analysis_ids = [analysis_id for analysis_id, _, _ in analyses]
     incident_ids = list({incident_id for _, incident_id, _ in analyses})
@@ -290,7 +340,7 @@ def build_incident_analysis_operational_report(
     )
     return IncidentAnalysisOperationalReport(
         metrics_version=OPERATIONAL_METRICS_VERSION,
-        generated_at=datetime.now(UTC),
+        generated_at=generated_at,
         filters=filters,
         cohort=cohort,
         feedback=feedback,
@@ -301,3 +351,31 @@ def build_incident_analysis_operational_report(
         ),
         interpretation_warnings=list(INTERPRETATION_WARNINGS),
     )
+
+
+def build_incident_analysis_operational_report(
+    db: Session,
+    filters: OperationalMetricFilters,
+) -> IncidentAnalysisOperationalReport:
+    """Строит отчёт в согласованном read-only снимке PostgreSQL."""
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql":
+        return _build_incident_analysis_operational_report(
+            db,
+            filters,
+            generated_at=datetime.now(UTC),
+        )
+
+    with bind.connect().execution_options(
+        isolation_level="REPEATABLE READ",
+    ) as connection:
+        with Session(bind=connection) as snapshot:
+            snapshot.execute(text("SET TRANSACTION READ ONLY"))
+            generated_at = snapshot.scalar(select(func.now()))
+            if generated_at is None:  # pragma: no cover - защита контракта СУБД
+                raise RuntimeError("PostgreSQL не вернул время снимка")
+            return _build_incident_analysis_operational_report(
+                snapshot,
+                filters,
+                generated_at=generated_at,
+            )

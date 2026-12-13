@@ -8,7 +8,9 @@ from app.evaluation.errors import BenchmarkError
 from app.evaluation.rag import (
     RAGBenchmarkReport,
     RetrievalMetricSummary,
+    document_source_key,
     evaluate_ranked_retrieval,
+    experience_source_key,
     load_rag_benchmark,
     summarize_retrieval,
 )
@@ -60,6 +62,19 @@ def test_duplicate_retrieval_results_are_rejected() -> None:
         evaluate_ranked_retrieval(["same", "same"], ["same"], k=2)
 
 
+def test_source_keys_do_not_collide_on_separator_characters() -> None:
+    assert document_source_key("A:version:B", "C", 0) != document_source_key(
+        "A",
+        "B:version:C",
+        0,
+    )
+    assert experience_source_key(
+        "EQ:incident:X",
+        "Y",
+        1,
+    ) != experience_source_key("EQ", "X:incident:Y", 1)
+
+
 def test_cli_outputs_json_report_without_committing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -80,7 +95,8 @@ def test_cli_outputs_json_report_without_committing(
     summary = RetrievalMetricSummary(relevant_cases=0, exclusion_cases=0)
     report = RAGBenchmarkReport(
         suite_version="rag-retrieval-v1",
-        evaluator_version="rag-retrieval-deterministic-v1",
+        suite_sha256="0" * 64,
+        evaluator_version="rag-retrieval-deterministic-v2",
         cases=[],
         document_summary=summary,
         experience_summary=summary,
