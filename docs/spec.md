@@ -1033,9 +1033,10 @@ AI-анализ инцидента с проверяемыми ссылками 
 
 ### 8.4. Эксплуатационная наблюдаемость
 
-API публикует endpoint `GET /metrics` в текстовом формате Prometheus. Сам scrape
-этого endpoint не включается в HTTP-метрики. HTTP labels содержат шаблон маршрута,
-а не фактический path с ID, поэтому число временных рядов ограничено.
+API публикует endpoint `GET /metrics` в текстовом формате Prometheus только для
+loopback-клиента. Сам scrape этого endpoint не включается в HTTP-метрики. HTTP
+labels содержат нормализованный метод, шаблон маршрута и код ответа, а не
+фактический path с ID, поэтому число временных рядов ограничено.
 
 Отдельный experiment worker поднимает собственный HTTP-сервер метрик. Prometheus
 собирает API и worker как разные jobs; объединение данных разных процессов
@@ -1058,7 +1059,8 @@ API публикует endpoint `GET /metrics` в текстовом форма�
 
 Локальный Compose-профиль `observability` содержит Prometheus с retention 15 дней,
 Grafana, автоматически подключённый datasource и version-controlled dashboard.
-Prometheus и Grafana доступны только через loopback Linux-хоста.
+Prometheus и Grafana доступны только через loopback Linux-хоста. Пароль
+администратора Grafana обязателен и не имеет известного значения по умолчанию.
 
 ### 8.5. Telegram-уведомления
 

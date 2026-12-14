@@ -2,6 +2,20 @@
 
 from dataclasses import dataclass, field
 
+MAX_REPORTED_TOKEN_COUNT = 1_000_000
+
+
+def normalize_token_count(value: object) -> int | None:
+    """Принимает только правдоподобный неотрицательный token usage."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 0
+        or value > MAX_REPORTED_TOKEN_COUNT
+    ):
+        return None
+    return value
+
 
 @dataclass(frozen=True, slots=True)
 class ChatMessage:

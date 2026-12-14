@@ -14,6 +14,7 @@ env:
   ENVIRONMENT: test
   MQTT_SUBSCRIBER_PASSWORD: ci-subscriber-password
   MQTT_PUBLISHER_PASSWORD: ci-publisher-password
+  GRAFANA_ADMIN_PASSWORD: ci-grafana-password
 
 jobs:
   checks:

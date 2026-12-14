@@ -12,7 +12,7 @@ HTTP_REQUESTS = Counter(
 HTTP_REQUEST_DURATION = Histogram(
     "factorymind_http_request_duration_seconds",
     "Длительность HTTP-запросов в секундах.",
-    ("method", "route"),
+    ("method", "route", "status_code"),
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
 )
 
@@ -136,6 +136,7 @@ CRM_WORKER_ITERATION_ERRORS = Counter(
 
 CRM_PROVIDERS = ("bitrix24", "amocrm")
 CRM_SYNC_STATUSES = ("pending", "running", "active", "completed", "failed")
+HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
 
 
 def observe_http_request(
@@ -146,9 +147,18 @@ def observe_http_request(
     duration_seconds: float,
 ) -> None:
     """Фиксирует HTTP-запрос без значений path-параметров в labels."""
+    normalized_method = method if method in HTTP_METHODS else "OTHER"
     status = str(status_code)
-    HTTP_REQUESTS.labels(method=method, route=route, status_code=status).inc()
-    HTTP_REQUEST_DURATION.labels(method=method, route=route).observe(duration_seconds)
+    HTTP_REQUESTS.labels(
+        method=normalized_method,
+        route=route,
+        status_code=status,
+    ).inc()
+    HTTP_REQUEST_DURATION.labels(
+        method=normalized_method,
+        route=route,
+        status_code=status,
+    ).observe(duration_seconds)
 
 
 def observe_mqtt_message(outcome: str) -> None:

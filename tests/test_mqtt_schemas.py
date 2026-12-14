@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from prometheus_client import REGISTRY
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -91,6 +92,18 @@ def test_oversized_mqtt_message_is_not_parsed_or_persisted(
     )
     assert telemetry_count == 0
     assert processed_count == 0
+
+
+def test_invalid_utf8_is_classified_as_invalid_json(db_session: Session) -> None:
+    labels = {"outcome": "invalid_json"}
+    before = REGISTRY.get_sample_value("factorymind_mqtt_messages_total", labels) or 0
+
+    handle_message(db_session, b"\xff\xfe")
+
+    assert (
+        REGISTRY.get_sample_value("factorymind_mqtt_messages_total", labels)
+        == before + 1
+    )
 
 
 def test_topic_and_payload_equipment_codes_must_match(

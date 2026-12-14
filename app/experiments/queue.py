@@ -432,6 +432,7 @@ def execute_claimed_run(
                 retry_base_seconds=provider_settings.experiment_retry_base_seconds,
             )
     if run_input is None:
+        EXPERIMENT_RUN_OUTCOMES.labels(outcome="stale_lease_rejected").inc()
         return False
 
     provider: LLMProvider | None = None
@@ -543,6 +544,14 @@ def process_next_run(
         )
     if claim is None:
         return False
+    try:
+        with session_factory() as db:
+            update_queue_metrics(db)
+    except Exception:
+        logger.exception(
+            "experiment_queue_metrics_update_failed",
+            experiment_run_id=claim.run_id,
+        )
     execute_claimed_run(
         session_factory,
         claim,

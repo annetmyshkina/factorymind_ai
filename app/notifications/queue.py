@@ -346,6 +346,14 @@ def process_next_notification(
         )
     if claim is None:
         return False
+    try:
+        with session_factory() as db:
+            update_queue_metrics(db)
+    except Exception:
+        logger.exception(
+            "notification_queue_metrics_update_failed",
+            notification_id=claim.item_id,
+        )
     execute_claimed_notification(
         session_factory,
         claim,

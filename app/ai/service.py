@@ -6,7 +6,7 @@ from uuid import UUID
 import structlog
 from sqlalchemy.orm import Session
 
-from app.ai.contracts import ChatMessage
+from app.ai.contracts import ChatMessage, normalize_token_count
 from app.ai.errors import LLMProviderError, UnexpectedLLMCallError
 from app.ai.models import LLMCall
 from app.ai.providers.base import LLMProvider
@@ -24,6 +24,21 @@ def _parameters(
     max_tokens: int | None,
 ) -> dict[str, object]:
     return {"temperature": temperature, "max_tokens": max_tokens}
+
+
+def _observe_saved_call(call: LLMCall) -> None:
+    """Не позволяет сбою telemetry изменить результат сохранённого вызова."""
+    try:
+        observe_llm_call(
+            provider=call.provider,
+            status=call.status,
+            latency_ms=call.latency_ms,
+            error_type=call.error_type,
+            prompt_tokens=call.prompt_tokens,
+            completion_tokens=call.completion_tokens,
+        )
+    except Exception:
+        logger.exception("llm_call_metrics_failed", call_id=call.id)
 
 
 def execute_call(
@@ -68,12 +83,7 @@ def execute_call(
         )
         db.add(call)
         db.commit()
-        observe_llm_call(
-            provider=call.provider,
-            status=call.status,
-            latency_ms=call.latency_ms,
-            error_type=call.error_type,
-        )
+        _observe_saved_call(call)
         db.refresh(call)
 
         logger.warning(
@@ -103,12 +113,7 @@ def execute_call(
             db.add(call)
             db.commit()
             call_id = call.id
-            observe_llm_call(
-                provider=call.provider,
-                status=call.status,
-                latency_ms=call.latency_ms,
-                error_type=call.error_type,
-            )
+            _observe_saved_call(call)
             logger.error(
                 "llm_call_unexpected_error",
                 call_id=call.id,
@@ -135,18 +140,12 @@ def execute_call(
         response_text=response.content,
         status="success",
         latency_ms=response.latency_ms,
-        prompt_tokens=response.usage.prompt_tokens,
-        completion_tokens=response.usage.completion_tokens,
+        prompt_tokens=normalize_token_count(response.usage.prompt_tokens),
+        completion_tokens=normalize_token_count(response.usage.completion_tokens),
     )
     db.add(call)
     db.commit()
-    observe_llm_call(
-        provider=call.provider,
-        status=call.status,
-        latency_ms=call.latency_ms,
-        prompt_tokens=call.prompt_tokens,
-        completion_tokens=call.completion_tokens,
-    )
+    _observe_saved_call(call)
     db.refresh(call)
 
     logger.info(

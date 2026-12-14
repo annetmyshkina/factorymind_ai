@@ -105,6 +105,45 @@ def test_execute_call_saves_successful_call(db_session) -> None:
     assert saved.id == call.id
 
 
+def test_saved_call_survives_metrics_failure(db_session, monkeypatch) -> None:
+    provider = FakeProvider(
+        response=LLMResponse(
+            provider="fake",
+            model="fake-model",
+            content="Ответ",
+            latency_ms=10,
+        ),
+    )
+
+    def fail_metrics(**kwargs) -> None:
+        del kwargs
+        raise ValueError("metrics unavailable")
+
+    monkeypatch.setattr("app.ai.service.observe_llm_call", fail_metrics)
+
+    call = execute_call(db_session, provider, MESSAGES)
+
+    assert call.status == "success"
+    assert db_session.get(LLMCall, call.id) is not None
+
+
+def test_execute_call_discards_invalid_provider_usage(db_session) -> None:
+    provider = FakeProvider(
+        response=LLMResponse(
+            provider="fake",
+            model="fake-model",
+            content="Ответ",
+            latency_ms=10,
+            usage=LLMUsage(prompt_tokens=-1, completion_tokens=1_000_001),
+        ),
+    )
+
+    call = execute_call(db_session, provider, MESSAGES)
+
+    assert call.prompt_tokens is None
+    assert call.completion_tokens is None
+
+
 def test_execute_call_saves_timeout(db_session) -> None:
     provider = FakeProvider(
         error=LLMTimeoutError("Ollama не ответил", provider="fake"),

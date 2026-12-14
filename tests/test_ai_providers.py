@@ -231,6 +231,31 @@ def test_compatible_without_api_key_omits_authorization() -> None:
     assert "authorization" not in captured[0].headers
 
 
+def test_compatible_ignores_invalid_token_usage() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {
+                    "prompt_tokens": -1,
+                    "completion_tokens": 1_000_001,
+                },
+            },
+        )
+
+    provider = CompatibleProvider(
+        base_url="https://api.test/v1",
+        model="model",
+        transport=_mock(handler),
+    )
+
+    response = provider.chat(MESSAGES)
+
+    assert response.usage.prompt_tokens is None
+    assert response.usage.completion_tokens is None
+
+
 def test_compatible_timeout_maps_to_domain_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectTimeout("timeout")

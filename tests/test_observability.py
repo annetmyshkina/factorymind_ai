@@ -4,6 +4,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
+from app.knowledge.service import MAX_KNOWLEDGE_UPLOAD_BODY_BYTES
+from app.observability import router as observability_router
+
 
 def _sample(name: str, labels: dict[str, str]) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0
@@ -18,6 +21,15 @@ def test_metrics_endpoint_exports_normalized_http_route(
         "status_code": "404",
     }
     before = _sample("factorymind_http_requests_total", labels)
+    duration_labels = {
+        "method": "GET",
+        "route": "/incidents/{incident_id}",
+        "status_code": "404",
+    }
+    duration_before = _sample(
+        "factorymind_http_request_duration_seconds_count",
+        duration_labels,
+    )
 
     response = client.get("/incidents/999")
     assert response.status_code == 404
@@ -27,8 +39,54 @@ def test_metrics_endpoint_exports_normalized_http_route(
     assert metrics.headers["content-type"].startswith("text/plain")
     assert "factorymind_http_requests_total" in metrics.text
     assert _sample("factorymind_http_requests_total", labels) == before + 1
+    assert (
+        _sample(
+            "factorymind_http_request_duration_seconds_count",
+            duration_labels,
+        )
+        == duration_before + 1
+    )
     assert 'route="/incidents/999"' not in metrics.text
     assert 'route="/metrics"' not in metrics.text
+
+
+def test_http_metrics_normalize_unknown_methods(client: TestClient) -> None:
+    labels = {"method": "OTHER", "route": "unmatched", "status_code": "404"}
+    before = _sample("factorymind_http_requests_total", labels)
+
+    first = client.request("FACTORYMIND-ONE", "/missing-one")
+    second = client.request("FACTORYMIND-TWO", "/missing-two")
+
+    assert first.status_code == second.status_code == 404
+    assert _sample("factorymind_http_requests_total", labels) == before + 2
+    metrics = client.get("/metrics").text
+    assert 'method="FACTORYMIND-ONE"' not in metrics
+    assert 'method="FACTORYMIND-TWO"' not in metrics
+
+
+def test_rejected_upload_is_included_in_http_metrics(client: TestClient) -> None:
+    labels = {"method": "POST", "route": "unmatched", "status_code": "413"}
+    before = _sample("factorymind_http_requests_total", labels)
+
+    response = client.post(
+        "/knowledge/documents/1/versions",
+        headers={"Content-Length": str(MAX_KNOWLEDGE_UPLOAD_BODY_BYTES + 1)},
+    )
+
+    assert response.status_code == 413
+    assert response.headers["x-request-id"]
+    assert _sample("factorymind_http_requests_total", labels) == before + 1
+
+
+def test_metrics_endpoint_rejects_non_loopback_outside_tests(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(observability_router.settings, "environment", "production")
+
+    response = client.get("/metrics")
+
+    assert response.status_code == 403
 
 
 def test_manual_incident_is_counted_only_after_creation(
@@ -93,6 +151,9 @@ def test_grafana_dashboard_is_valid_and_covers_core_flows() -> None:
         "Очередь экспериментов",
         "Очередь уведомлений",
         "Доставка Telegram",
+        "CRM worker",
+        "Очередь CRM",
+        "Доставка CRM",
     } <= panel_titles
 
     expressions = {
@@ -105,3 +166,9 @@ def test_grafana_dashboard_is_valid_and_covers_core_flows() -> None:
     assert any("factorymind_llm_calls_total" in expr for expr in expressions)
     assert any("factorymind_experiment_queue_runs" in expr for expr in expressions)
     assert any("factorymind_notification_queue_items" in expr for expr in expressions)
+    assert 'factorymind_mqtt_connected{job="factorymind-api"}' in expressions
+    assert 'up{job="factorymind-worker"}' in expressions
+    assert 'up{job="factorymind-notification-worker"}' in expressions
+    assert 'up{job="factorymind-crm-worker"}' in expressions
+    assert any("factorymind_crm_queue_items" in expr for expr in expressions)
+    assert any("factorymind_crm_task_deliveries_total" in expr for expr in expressions)

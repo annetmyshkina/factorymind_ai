@@ -5,6 +5,7 @@ import time
 
 import httpx2
 
+from app.ai.contracts import normalize_token_count
 from app.ai.errors import LLMResponseError
 
 MAX_LLM_RESPONSE_BYTES = 1024 * 1024
@@ -16,10 +17,8 @@ def elapsed_ms(started: float) -> int:
 
 
 def optional_int(value: object) -> int | None:
-    """Возвращает int, если значение действительно целое число."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value
+    """Возвращает только правдоподобный неотрицательный token usage."""
+    return normalize_token_count(value)
 
 
 def read_limited_json(

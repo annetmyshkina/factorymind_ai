@@ -352,6 +352,14 @@ def process_next_crm_task(
         )
     if claim is None:
         return False
+    try:
+        with session_factory() as db:
+            update_crm_queue_metrics(db)
+    except Exception:
+        logger.exception(
+            "crm_queue_metrics_update_failed",
+            crm_sync_id=claim.item_id,
+        )
     execute_claimed_crm_task(
         session_factory,
         claim,

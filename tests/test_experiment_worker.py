@@ -623,3 +623,62 @@ def test_queue_metrics_include_zero_for_absent_statuses(
         )
         == 0
     )
+
+
+def test_process_exposes_running_queue_state_before_llm_call(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run(db_session)
+    factory = _factory(db_session)
+    observed_running: list[float | None] = []
+
+    def execute(*args, **kwargs) -> bool:
+        del args, kwargs
+        observed_running.append(
+            REGISTRY.get_sample_value(
+                "factorymind_experiment_queue_runs",
+                {"status": "running"},
+            ),
+        )
+        return True
+
+    monkeypatch.setattr(queue, "execute_claimed_run", execute)
+
+    assert queue.process_next_run(
+        factory,
+        "metrics-worker",
+        provider_settings=_settings(),
+    )
+    assert observed_running == [1]
+
+
+def test_stale_input_is_counted_as_rejected_outcome(db_session: Session) -> None:
+    _run(db_session)
+    factory = _factory(db_session)
+    with factory() as db:
+        claim = claim_next_run(db, "stale-worker", lease_seconds=120)
+    assert claim is not None
+    with factory() as db:
+        run = db.get(ExperimentRun, claim.run_id)
+        assert run is not None
+        run.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    labels = {"outcome": "stale_lease_rejected"}
+    before = (
+        REGISTRY.get_sample_value(
+            "factorymind_experiment_run_outcomes_total",
+            labels,
+        )
+        or 0
+    )
+
+    assert execute_claimed_run(factory, claim, provider_settings=_settings()) is False
+
+    assert (
+        REGISTRY.get_sample_value(
+            "factorymind_experiment_run_outcomes_total",
+            labels,
+        )
+        == before + 1
+    )

@@ -37,7 +37,7 @@ def handle_message(
         return
     try:
         raw = json.loads(payload)
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         observe_mqtt_message("invalid_json")
         logger.warning("mqtt_invalid_json", payload=payload[:200])
         return
