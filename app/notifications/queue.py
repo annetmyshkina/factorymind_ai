@@ -1,8 +1,10 @@
 """Захват, retry и lease-защита Telegram outbox."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Event, Thread
 from uuid import UUID, uuid4
 
 import structlog
@@ -123,6 +125,7 @@ def recover_expired_notifications(db: Session) -> int:
                 NotificationOutbox.lease_expires_at <= func.now(),
             )
             .order_by(NotificationOutbox.id)
+            .limit(100)
             .with_for_update(skip_locked=True),
         ),
     )
@@ -151,6 +154,70 @@ def recover_expired_notifications(db: Session) -> int:
     return len(items)
 
 
+def renew_notification_lease(
+    db: Session,
+    claim: ClaimedNotification,
+    *,
+    lease_seconds: int,
+) -> bool:
+    """Продлевает только действующий lease его текущего владельца."""
+    item = _owned_item(db, claim)
+    if item is None:
+        db.rollback()
+        return False
+    item.lease_expires_at = _database_now(db) + timedelta(seconds=lease_seconds)
+    db.commit()
+    return True
+
+
+@contextmanager
+def _lease_heartbeat(
+    session_factory: SessionFactory,
+    claim: ClaimedNotification,
+    *,
+    lease_seconds: int,
+) -> Iterator[None]:
+    """Поддерживает lease короткими транзакциями во время HTTP-вызова."""
+    stop_event = Event()
+    interval = max(0.1, min(30.0, lease_seconds / 3))
+
+    def heartbeat() -> None:
+        while not stop_event.wait(interval):
+            try:
+                with session_factory() as db:
+                    renewed = renew_notification_lease(
+                        db,
+                        claim,
+                        lease_seconds=lease_seconds,
+                    )
+            except Exception as exc:
+                logger.error(
+                    "notification_lease_renewal_failed",
+                    notification_id=claim.item_id,
+                    error_type=type(exc).__name__,
+                )
+                continue
+            if not renewed:
+                logger.warning(
+                    "notification_lease_renewal_rejected",
+                    notification_id=claim.item_id,
+                    worker_id=claim.worker_id,
+                )
+                return
+
+    thread = Thread(
+        target=heartbeat,
+        name=f"notification-lease-{claim.item_id}",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        thread.join(timeout=interval + 1)
+
+
 def _load_input(
     db: Session,
     claim: ClaimedNotification,
@@ -165,6 +232,7 @@ def _load_input(
         ),
     )
     if item is None:
+        NOTIFICATION_DELIVERIES.labels(outcome="stale_lease_rejected").inc()
         return None
     return NotificationInput(
         event_type=item.event_type,
@@ -250,6 +318,7 @@ def _finalize_failure(
     message: str,
     retryable: bool,
     retry_base_seconds: int,
+    retry_after_seconds: int | None = None,
 ) -> bool:
     item = _owned_item(db, claim)
     if item is None:
@@ -261,6 +330,8 @@ def _finalize_failure(
     _clear_lease(item)
     if retryable and item.attempt_count < item.max_attempts:
         delay = retry_base_seconds * (2 ** (item.attempt_count - 1))
+        if retry_after_seconds is not None:
+            delay = max(delay, retry_after_seconds)
         item.status = "pending"
         item.next_retry_at = _database_now(db) + timedelta(seconds=delay)
         outcome = "retry_scheduled"
@@ -297,7 +368,12 @@ def execute_claimed_notification(
             notification,
             public_app_base_url=notification_settings.public_app_base_url,
         )
-        external_message_id = client.send_message(text)
+        with _lease_heartbeat(
+            session_factory,
+            claim,
+            lease_seconds=(notification_settings.notification_worker_lease_seconds),
+        ):
+            external_message_id = client.send_message(text)
     except TelegramDeliveryError as exc:
         with session_factory() as db:
             return _finalize_failure(
@@ -308,6 +384,7 @@ def execute_claimed_notification(
                 retry_base_seconds=(
                     notification_settings.notification_retry_base_seconds
                 ),
+                retry_after_seconds=exc.retry_after_seconds,
             )
     except Exception:
         logger.exception(

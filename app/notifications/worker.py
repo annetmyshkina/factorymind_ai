@@ -1,5 +1,6 @@
 """Отдельный процесс доставки Telegram outbox."""
 
+import logging
 import os
 import signal
 import socket
@@ -24,6 +25,12 @@ from app.observability.metrics import (
 )
 
 logger = structlog.get_logger(__name__)
+
+
+def suppress_http_request_logs() -> None:
+    """Не позволяет HTTP-логгерам записать bot token из Telegram URL."""
+    for name in ("httpx", "httpx2", "httpcore", "httpcore2"):
+        logging.getLogger(name).setLevel(logging.CRITICAL + 1)
 
 
 def make_worker_id() -> str:
@@ -69,6 +76,7 @@ def run_worker(
 def main() -> None:
     """CLI entry point: ``python -m app.notifications.worker``."""
     configure_logging()
+    suppress_http_request_logs()
     if not settings.telegram_notifications_enabled:
         logger.warning("telegram_notifications_disabled")
         return

@@ -4,7 +4,7 @@ import httpx2
 import pytest
 
 from app.notifications.errors import TelegramDeliveryError
-from app.notifications.telegram import TelegramClient
+from app.notifications.telegram import MAX_TELEGRAM_RESPONSE_BYTES, TelegramClient
 
 
 def _mock(handler) -> httpx2.MockTransport:
@@ -95,3 +95,46 @@ def test_telegram_client_rejects_missing_message_id() -> None:
         client.close()
 
     assert exc_info.value.retryable
+
+
+def test_telegram_client_reads_retry_after_from_rate_limit() -> None:
+    client = TelegramClient(
+        bot_token="token",
+        chat_id="1",
+        transport=_mock(
+            lambda request: httpx2.Response(
+                429,
+                json={
+                    "ok": False,
+                    "error_code": 429,
+                    "parameters": {"retry_after": 30},
+                },
+            ),
+        ),
+    )
+    try:
+        with pytest.raises(TelegramDeliveryError) as exc_info:
+            client.send_message("test")
+    finally:
+        client.close()
+
+    assert exc_info.value.retryable
+    assert exc_info.value.retry_after_seconds == 30
+
+
+def test_telegram_client_rejects_oversized_response() -> None:
+    client = TelegramClient(
+        bot_token="token",
+        chat_id="1",
+        transport=_mock(
+            lambda request: httpx2.Response(
+                200,
+                content=b"x" * (MAX_TELEGRAM_RESPONSE_BYTES + 1),
+            ),
+        ),
+    )
+    try:
+        with pytest.raises(TelegramDeliveryError, match="слишком большой"):
+            client.send_message("test")
+    finally:
+        client.close()

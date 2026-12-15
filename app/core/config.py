@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     public_app_base_url: str | None = None
     notification_worker_lease_seconds: int = Field(default=30, gt=0)
     notification_worker_poll_seconds: float = Field(default=1.0, gt=0)
-    notification_max_attempts: int = Field(default=3, gt=0)
+    notification_max_attempts: int = Field(default=3, gt=0, le=10)
     notification_retry_base_seconds: int = Field(default=5, gt=0)
     notification_worker_metrics_host: str = "127.0.0.1"
     notification_worker_metrics_port: int = Field(default=9102, ge=1, le=65535)
@@ -156,6 +156,40 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Для Telegram-уведомлений нужны TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID",
             )
+        telegram_url = urlsplit(self.telegram_api_base_url)
+        try:
+            telegram_port = telegram_url.port
+        except ValueError as exc:
+            raise ValueError(
+                "TELEGRAM_API_BASE_URL содержит некорректный порт",
+            ) from exc
+        if (
+            telegram_url.scheme not in {"http", "https"}
+            or not telegram_url.hostname
+            or telegram_url.username
+            or telegram_url.password
+            or telegram_url.query
+            or telegram_url.fragment
+            or telegram_url.path not in {"", "/"}
+        ):
+            raise ValueError(
+                "TELEGRAM_API_BASE_URL должен быть корневым HTTP(S)-адресом "
+                "без credentials, query и fragment",
+            )
+        if self.environment not in {"development", "test"} and (
+            telegram_url.scheme != "https"
+            or telegram_url.hostname.lower() != "api.telegram.org"
+            or telegram_port not in {None, 443}
+        ):
+            raise ValueError(
+                "TELEGRAM_API_BASE_URL вне development/test должен указывать "
+                "на https://api.telegram.org",
+            )
+        self.telegram_api_base_url = self.telegram_api_base_url.rstrip("/")
+        if self.telegram_bot_token is not None:
+            self.telegram_bot_token = SecretStr(token_value)
+        if self.telegram_chat_id is not None:
+            self.telegram_chat_id = chat_id
         if self.notification_worker_lease_seconds <= self.telegram_timeout_seconds:
             raise ValueError(
                 "NOTIFICATION_WORKER_LEASE_SECONDS должен быть больше "
